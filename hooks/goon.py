@@ -571,11 +571,18 @@ def describe(epoch: int, record: dict) -> str:
             lines.append(
                 f'  no watcher has it and it is closed: nothing continues it unless you reopen it before {when}'
             )
-    if is_blocked(Path(record.get('transcript_path', ''))) is False:
+    last_call = record.get('last_call')
+    transcript = Path(record.get('transcript_path', ''))
+    is_continued = (
+        prompted_after(transcript, last_call['answered_at']) if last_call else is_blocked(transcript) is False
+    )
+    if is_continued:
         lines.append('  already continued: Goon will leave it alone')
     own = session_choice(DIR, session_id)
     if own.get('enabled') is False:
         lines.append('  switched off for this session: nothing will be sent')
+    elif last_call and last_call.get('choice') == 'fresh':
+        lines.append('  will continue in a fresh session in the same folder')
     else:
         text = message_for(DIR, session_id, option('resume_text'))
         lines.append(f'  will send "{text}"' + (' (chosen for this session)' if own.get('message') else ''))
