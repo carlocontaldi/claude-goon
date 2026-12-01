@@ -35,6 +35,7 @@ from goon_choices import (
     set_default_message,
     write_json,
 )
+from goon_handoff import digest, handoff_prompt, prompted_after
 from goon_limits import is_blocked, is_open, session_info
 from goon_quiet import after_quiet, parse_quiet
 from limitwatch import (
@@ -69,6 +70,8 @@ PROMPT_WAIT = 24 * 3600  # seconds a resumed session may sit on a permission pro
 RUN_WAIT = 24 * 3600  # seconds a resumed run may last, prompt or not, before it is ended
 ON_WINDOWS = os.name == 'nt'
 PERMISSION_MODES = ('acceptEdits', 'auto', 'dontAsk', 'plan', 'manual')  # never bypassPermissions
+LAST_CALL_DIR = CLAUDE_DIR / 'last-call'  # Timelord's Last call markers: the choice made for the reset
+LAST_CALL_LABELS = {'five_hour': '5-hour limit', 'seven_day': 'weekly limit', 'spend_limit': 'spend limit'}
 OFF_EXIT = 3  # `power` exit code while off; 1 and 2 are a crash and a usage error. register.ts holds a copy
 
 
@@ -220,9 +223,10 @@ def shows_dog(settings: dict[str, str]) -> bool:
     return settings['show_dog'].lower() not in ('false', '0', 'no', 'off')
 
 
-def resume_argv(binary: str, session_id: str, settings: dict[str, str]) -> list[str]:
-    """Headless resume over stream-json: permission prompts then come to us instead of being refused."""
-    argv = [binary, '--resume', session_id, '-p', '--input-format', 'stream-json', '--output-format', 'stream-json']
+def resume_argv(binary: str, session_id: str | None, settings: dict[str, str]) -> list[str]:
+    """Headless resume over stream-json (no session: a fresh one); permission prompts then come to us, not refused."""
+    argv = [binary, *(['--resume', session_id] if session_id else []), '-p', '--input-format', 'stream-json']
+    argv += ['--output-format', 'stream-json']
     argv += ['--verbose', '--permission-prompt-tool', 'stdio']
     if settings['resume_permission_mode'] in PERMISSION_MODES:
         argv += ['--permission-mode', settings['resume_permission_mode']]
@@ -249,7 +253,7 @@ def supervise(job: dict, settings: dict[str, str]) -> int:
     out = os.open(runs / f'{name}-{job["epoch"]}.log', os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     try:
         process = subprocess.Popen(
-            resume_argv(job['binary'], job['session_id'], settings),
+            resume_argv(job['binary'], None if job.get('fresh') else job['session_id'], settings),
             cwd=job['cwd'],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -310,7 +314,12 @@ def decide(record: dict) -> str:
     """What to do with an interrupted session at the reset: an outcome label, 'resume' to start it."""
     if not is_enabled():
         return 'off'
-    blocked = is_blocked(Path(record['transcript_path']))
+    last_call = record.get('last_call')
+    if last_call and prompted_after(Path(record['transcript_path']), last_call['answered_at']):
+        return 'continued'
+    if last_call and last_call['choice'] == 'fresh':
+        return 'fresh' if Path(record['cwd']).is_dir() else 'no-cwd'
+    blocked = True if last_call else is_blocked(Path(record['transcript_path']))
     if blocked is None:
         return 'unreadable'
     if not blocked:
@@ -331,9 +340,11 @@ def resume_one(record: dict, epoch: int, pause: int) -> str:
     """Return the outcome for one pending session; an error in it is logged and becomes 'failed'."""
     try:
         outcome = decide(record)
-        if outcome == 'resume' and pause:
+        if outcome in ('resume', 'fresh') and pause:
             time.sleep(pause)
             outcome = decide(record)  # the person may have opened the session while it waited its turn
+        if outcome == 'fresh':
+            return launch_fresh(record, epoch)
         if outcome != 'resume':
             return outcome
         return launch(record, epoch)
@@ -347,7 +358,7 @@ def resume_all(epoch: int) -> list[tuple[dict, str]]:
     results: list[tuple[dict, str]] = []
     while records := take_pending(epoch):
         for record in records:
-            started = sum(1 for _, outcome in results if outcome == 'resumed')
+            started = sum(1 for _, outcome in results if outcome in ('resumed', 'fresh-started'))
             outcome = resume_one(record, epoch, STAGGER if started else 0)
             logger.info('%s: %s', record['session_id'][:8], outcome)
             if outcome != 'open':  # an open session's mod reads its choices when it fires, then drops them
@@ -379,6 +390,33 @@ def launch(record: dict, epoch: int) -> str:
     return 'resumed'
 
 
+def launch_fresh(record: dict, epoch: int) -> str:
+    """Start a new session in the old one's folder, told to go on from its progress file and a digest of it."""
+    binary = claude_binary()
+    if binary is None:
+        return 'no-claude'
+    if not allow_resume(record['session_id'], datetime.now(timezone.utc)):
+        return 'gave-up'
+    handoff = DIR / 'handoff' / f'{record["session_id"]}-{epoch}.md'
+    handoff.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    handoff.write_text(digest(record, record['last_call']), encoding='utf-8')
+    job = {
+        'binary': binary,
+        'session_id': record['session_id'],
+        'cwd': record['cwd'],
+        'epoch': epoch,
+        'message': handoff_prompt(record, record['last_call'], handoff),
+        'label': session_label(record),
+        'fresh': True,
+    }
+    try:
+        start_supervisor(job)
+    except OSError as e:
+        logger.info('could not start a fresh session for %s: %s', record['session_id'][:8], type(e).__name__)
+        return 'failed'
+    return 'fresh-started'
+
+
 def count(n: int, noun: str) -> str:
     return f'{n} {noun}' if n == 1 else f'{n} {noun}s'
 
@@ -388,9 +426,11 @@ def summary_parts(outcomes: Counter) -> list[str]:
     parts = []
     if outcomes['resumed']:
         parts.append(f'resumed {count(outcomes["resumed"], "closed session")}')
+    if outcomes['fresh-started']:
+        parts.append(f'started {count(outcomes["fresh-started"], "fresh session")} after Last call')
     if outcomes['open']:
         parts.append(f'{count(outcomes["open"], "open session")} left to the Goon mod inside')
-    quiet = ('resumed', 'open', 'continued', 'off', 'session-off')
+    quiet = ('resumed', 'fresh-started', 'open', 'continued', 'off', 'session-off')
     skipped = sum(n for outcome, n in outcomes.items() if outcome not in quiet)
     if skipped:
         parts.append(f'{skipped} skipped, see the log')
@@ -410,6 +450,7 @@ def merged_text(restored: list, pending: list, outcomes: Counter) -> str:
 
 OUTCOME_PHRASES = {
     'resumed': 'resumed',
+    'fresh-started': 'continued in a fresh session',
     'open': 'left to the Goon mod inside',
     'session-off': 'left alone, switched off for this session',
     'no-cwd': 'skipped, its folder is gone',
@@ -637,16 +678,45 @@ def watch(payload: dict) -> None:
     epoch = int(cap.reset.timestamp())
     facts = {**session_info(Path(payload['transcript_path'])), 'limit': cap.label, 'interrupted': limit.at.isoformat()}
     register(epoch, payload, facts)
+    watch_reset(epoch, cap.reset, cap.label)
+
+
+def last_call(session_id: str, quiet_hours: str) -> dict | None:
+    """Register a session that stopped at Timelord's Last call for its reset, start its watcher, say when to resume."""
+    marker = read_json(LAST_CALL_DIR / f'{session_id}.json')
+    if not isinstance(marker, dict) or marker.get('choice') not in ('here', 'fresh'):
+        return None
+    try:
+        reset = datetime.fromisoformat(str(marker.get('resetsAt')).replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    epoch = int(reset.timestamp())
+    label = LAST_CALL_LABELS.get(str(marker.get('kind')), 'usage limit')
+    payload = {'session_id': session_id, 'cwd': marker['cwd'], 'transcript_path': marker['transcriptPath']}
+    chosen = {
+        'choice': marker['choice'],
+        'answered_at': marker.get('answeredAt', 0),
+        'noted_at': marker.get('notedAt', 0),
+    }
+    if marker.get('progressPath'):
+        chosen['progress_path'] = marker['progressPath']
+    register(epoch, payload, {**session_info(Path(payload['transcript_path'])), 'limit': label, 'last_call': chosen})
+    spawn_detached('wait', json.dumps({'epoch': epoch, 'label': label}).encode())
+    return {'resetAt': epoch, 'resumeAt': int(after_quiet(reset + MARGIN, quiet_hours).timestamp())}
+
+
+def watch_reset(epoch: int, reset: datetime, label: str) -> None:
+    """Wait for the reset, then handle every session registered for it; one watcher per reset."""
     marker = DIR / f'{epoch}.lock'
     fd = claim(marker)
     if fd is None:
-        logger.info('already watching the %s reset', cap.reset.strftime('%Y-%m-%d %H:%M'))
+        logger.info('already watching the %s reset', reset.strftime('%Y-%m-%d %H:%M'))
         return
     settings = read_settings()
     if settings['quiet_hours'] and parse_quiet(settings['quiet_hours']) is None:
         logger.info('ignoring quiet hours %r: not HH:MM-HH:MM', settings['quiet_hours'])
-    resume_at = after_quiet(cap.reset + MARGIN, settings['quiet_hours'])
-    logger.info('%s; will resume at %s', cap.label, resume_at.astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M:%S'))
+    resume_at = after_quiet(reset + MARGIN, settings['quiet_hours'])
+    logger.info('%s; will resume at %s', label, resume_at.astimezone(timezone.utc).strftime('%Y-%m-%d %H:%M:%S'))
     results: list[tuple[dict, str]] = []
     offer = try_open(Offer(resume_at, settings['notify_email']), logger.info) if can_email(settings) else None
     owns = None
@@ -661,7 +731,7 @@ def watch(payload: dict) -> None:
                 release(fd, marker)
             # A session registered after our last look found the lock held and left it to us.
             fd = claim(marker) if has_pending(epoch) else None
-        send_report(results, cap.label, settings, offer, owns)
+        send_report(results, label, settings, offer, owns)
     finally:
         if offer:
             offer.close()
@@ -778,7 +848,9 @@ def configure_logging() -> None:
 def main(argv: list[str]) -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument(
-        'mode', nargs='?', choices=['watch', 'reset', 'plan', 'track', 'run', 'power', 'topic', 'test', 'command']
+        'mode',
+        nargs='?',
+        choices=['watch', 'wait', 'reset', 'lastcall', 'plan', 'track', 'run', 'power', 'topic', 'test', 'command'],
     )
     parser.add_argument('word', nargs='?', choices=['on', 'off', 'status', 'new'], default='status')
     parser.add_argument('--session')
@@ -786,7 +858,7 @@ def main(argv: list[str]) -> None:
     parser.add_argument('--resume-at', type=int)
     free_text = argv[:1] == ['command']  # what follows is a message or an id, not options
     args = parser.parse_args(argv[:1] if free_text else argv)
-    if args.mode in ('reset', 'plan', 'track') and not args.session:
+    if args.mode in ('reset', 'lastcall', 'plan', 'track') and not args.session:
         parser.error(f'{args.mode} needs --session')
     if args.mode == 'track' and args.resume_at is None:
         parser.error('track needs --resume-at')
@@ -810,6 +882,16 @@ def main(argv: list[str]) -> None:
         print(json.dumps(reply))
     elif args.mode == 'reset':
         print_reset(args.session, args.quiet)
+    elif args.mode == 'lastcall':
+        reply = last_call(args.session, args.quiet)
+        if reply:
+            print(json.dumps(reply))
+    elif args.mode == 'wait':
+        job = json.load(sys.stdin)
+        try:
+            watch_reset(job['epoch'], datetime.fromtimestamp(job['epoch'], timezone.utc), job['label'])
+        except Exception:
+            logger.exception('wait failed')
     elif args.mode in ('watch', 'run'):
         try:
             (watch if args.mode == 'watch' else run_job)(json.load(sys.stdin))

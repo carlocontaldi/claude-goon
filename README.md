@@ -80,6 +80,25 @@ To change a session's choice later:
 
 `<id>` is the first four or more characters of the session id, as `/goon list` shows it. Typed in a session, `this` stands for that session's own id. A session's choices last for that interruption: Goon drops them once it has handled or continued the session, and at the session's next limit stop.
 
+## After Timelord's Last call
+
+[Claude Timelord](https://github.com/carlocontaldi/claude-timelord) tells a working session to save its progress and
+stop when a usage limit reaches 99% (its Last call), then asks what to do at the reset and writes the answer to
+`~/.claude/last-call/<session id>.json`. Goon reads it when that session's turn ends and acts at the reset plus a
+minute, after quiet hours, and only if nobody typed into the session after answering:
+
+- *Resume here*: as after a limit stop. An open session gets your Goon message from the mod inside it; a closed one
+  is resumed headless.
+- *Resume in a fresh session*: a new headless session starts in the same folder. Its first message tells it to read the
+  progress file the old session named, then a digest Goon writes with no model to `~/.claude/goon/handoff/<session
+  id>-<reset>.md`: the requests typed in the old session (the first, then the last eight), the files it changed, its
+  last message, and the status and latest five commits of the repositories involved. The old transcript is named too, to
+  search for a detail the two miss. The new session is in Claude Code's session list for that folder, so you can open it
+  there.
+- *Leave it*, or no answer: nothing.
+
+Both count toward the five resumes per session and day.
+
 ## See what is waiting
 
 `/goon list` shows the interrupted sessions Goon will continue, soonest reset first:
