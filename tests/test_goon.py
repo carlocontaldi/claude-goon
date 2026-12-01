@@ -1068,6 +1068,12 @@ class HookEntryTest(WithDirs):
     def test_a_subagent_stop_is_ignored(self):
         self.run_hook({'session_id': SESSION, 'agent_id': 'a1'}).assert_not_called()
 
+    def test_a_byte_order_mark_before_the_input_is_dropped(self):
+        stdin = mock.Mock(buffer=io.BytesIO(b'\xef\xbb\xbf' + json.dumps({'session_id': SESSION}).encode()))
+        with mock.patch.object(sys, 'stdin', stdin), mock.patch.object(goon, 'start_watcher') as start:
+            goon.main([])  # Windows PowerShell 5.1 pipes a BOM first; the watcher reads the input as text
+        self.assertEqual(start.call_args.args[0], json.dumps({'session_id': SESSION}).encode())
+
     @unittest.skipIf(os.name == 'nt', 'POSIX modes')
     def test_the_log_is_readable_by_its_owner_only(self):
         self.run_hook({'session_id': SESSION})

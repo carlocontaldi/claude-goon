@@ -129,9 +129,9 @@ class PowerShellLauncherTest(unittest.TestCase):
         self.install('python3')
         for shell in powershells():
             with self.subTest(shell=shell):
-                self.assertEqual(
-                    json.loads(self.run_hook(shell).stdout.decode().split(' ', 1)[1]), json.loads(self.PAYLOAD)
-                )
+                received = self.run_hook(shell).stdout.decode().split(' ', 1)[1]
+                # Windows PowerShell 5.1 pipes a BOM first; the hook scripts drop it, the rest must arrive intact.
+                self.assertEqual(json.loads(received.removeprefix('\ufeff')), json.loads(self.PAYLOAD))
 
     def test_py_is_used_when_neither_python3_nor_python_runs(self):
         self.install('python3', works=False)

@@ -56,6 +56,7 @@ from limitwatch import (
 from limitwatch import push as ntfy_push
 
 logger = logging.getLogger('goon')
+BOM = b'\xef\xbb\xbf'  # Windows PowerShell 5.1 pipes one in front of the hook input
 
 CLAUDE_DIR = Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude')
 DIR = Path(os.environ.get('GOON_DIR') or CLAUDE_DIR / 'goon')
@@ -898,7 +899,7 @@ def main(argv: list[str]) -> None:
         except Exception:
             logger.exception('%s failed', args.mode)
     else:
-        raw = sys.stdin.buffer.read()
+        raw = sys.stdin.buffer.read().removeprefix(BOM)
         if not json.loads(raw or b'{}').get('agent_id') and is_first_delivery(
             'goon', raw
         ):  # a subagent's stop is its session's own
