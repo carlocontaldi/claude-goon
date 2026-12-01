@@ -171,8 +171,9 @@ Both count toward the five resumes per session and day.
 
 An entry gives the first eight characters of the id and the session's title (Claude Code's own, or the folder name when
 it has none), then whether the session is open or closed, its folder and git branch, the size of its transcript (a guide
-to how much a resume re-reads), its cost so far, its model, the limit and its reset time, the message it will get or
-that it is switched off, and its last prompt. Goon reads the title, prompt, branch, model, cost and size from the
+to how much a resume re-reads), its cost so far, its model, the limit and its reset time, the message it will get (or
+`will continue in a fresh session in the same folder` after that Last call answer) or that it is switched off, and its
+last prompt. Goon reads the title, prompt, branch, model, cost and size from the
 transcript when it sees the limit and keeps them in `~/.claude/goon/pending/`. Open or closed and the message are worked
 out again each time you list.
 

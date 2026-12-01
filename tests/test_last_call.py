@@ -115,6 +115,30 @@ class DecideLastCallTest(WithLastCall):
             with self.subTest(choice=choice):
                 self.assertEqual(goon.decide(self.last_call_record(path, choice)), 'continued')
 
+    def test_a_fresh_choice_is_not_started_for_a_session_switched_off(self):
+        path = self.transcript(user_row('fix the importer'), reply_row('/w/PROGRESS.md'))
+        goon.choose(goon.DIR, SESSION, enabled=False)
+        self.assertEqual(goon.decide(self.last_call_record(path, 'fresh')), 'session-off')
+
+
+class DescribeLastCallTest(WithLastCall):
+    def test_a_last_call_session_is_listed_as_waiting_not_as_continued(self):
+        path = self.transcript(user_row('fix the importer'), reply_row('/w/PROGRESS.md'))
+        text = goon.describe(EPOCH, self.last_call_record(path, 'here'))
+        self.assertNotIn('already continued', text)
+
+    def test_a_last_call_session_typed_into_after_the_answer_is_listed_as_continued(self):
+        later = NOW + timedelta(minutes=5)
+        path = self.transcript(user_row('fix the importer'), reply_row('saved'), user_row('one more thing', later))
+        text = goon.describe(EPOCH, self.last_call_record(path, 'here'))
+        self.assertIn('already continued: Goon will leave it alone', text)
+
+    def test_a_fresh_choice_is_listed_as_a_fresh_session(self):
+        path = self.transcript(user_row('fix the importer'), reply_row('/w/PROGRESS.md'))
+        text = goon.describe(EPOCH, self.last_call_record(path, 'fresh'))
+        self.assertIn('will continue in a fresh session in the same folder', text)
+        self.assertNotIn('will send', text)
+
 
 class LaunchFreshTest(WithLastCall):
     def test_a_fresh_session_starts_in_the_folder_with_the_progress_file_and_a_digest(self):
