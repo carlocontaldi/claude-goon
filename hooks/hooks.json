@@ -8,7 +8,12 @@
         "hooks": [
           {
             "type": "command",
-            "command": "for p in python3 python; do if \"$p\" -c '' >/dev/null 2>&1; then exec \"$p\" \"${CLAUDE_PLUGIN_ROOT}/hooks/goon.py\"; fi; done; echo 'goon: no working python3 or python on PATH' >&2; exit 1"
+            "command": "for p in python3 python \"py -3\"; do if $p -c '' >/dev/null 2>&1; then exec $p \"${CLAUDE_PLUGIN_ROOT}/hooks/goon.py\"; fi; done; echo 'goon: no working python3, python or py on PATH' >&2; exit 1"
+          },
+          {
+            "type": "command",
+            "shell": "powershell",
+            "command": "$stdin = [IO.MemoryStream]::new(); [Console]::OpenStandardInput().CopyTo($stdin); $payload = [Text.Encoding]::UTF8.GetString($stdin.ToArray()); $OutputEncoding = [Text.UTF8Encoding]::new($false); foreach ($python in 'python3', 'python', 'py -3') { $exe, $rest = $python -split ' '; $flags = @($rest | Where-Object { $_ }); try { & $exe @flags -c pass 2>$null } catch { continue }; if ($LASTEXITCODE -eq 0) { $payload | & $exe @flags (Join-Path $env:CLAUDE_PLUGIN_ROOT 'hooks/goon.py'); exit $LASTEXITCODE } }; [Console]::Error.WriteLine('goon: no working python3, python or py on PATH'); exit 1"
           }
         ]
       }

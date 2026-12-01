@@ -9,6 +9,7 @@ const PAGE = 4 // the dialog shows 2 to 4 options and takes anything typed under
 const MORE = 'More presets…'
 const HOOK_TIMEOUT_MS = 20_000
 const DOG = '🐕‍🦺' // Goon's mark, in front of what it shows the person
+const LAST_CALL_POLL_MS = 5_000
 
 let quietHours = ''
 let optionEnv: Record<string, string> = {}
@@ -16,6 +17,7 @@ let skipWhileTyping = true
 let timer: Timer | undefined
 let isWaitingForTyping = false
 let turns = 0
+let turnStartedAt = 0
 
 const toast = ($: EngineInterface, text: string) => $.ui.toast(`${DOG} ${text}`)
 
@@ -26,27 +28,28 @@ const disarm = async ($: EngineInterface, sessionId: string) => {
   await $.store.delete(KEY_PREFIX + sessionId)
 }
 
-// `python3` where it runs, else `python`: a Windows install often has only `python`, a Linux one only `python3`.
-let python: Promise<string> | undefined
+// The first that runs: Linux often has only `python3`, Windows `python`, and a default python.org install only `py`.
+const PYTHONS: readonly (readonly string[])[] = [['python3'], ['python'], ['py', '-3']]
+let python: Promise<readonly string[]> | undefined
 
-const runs = async ($: EngineInterface, name: string) => {
+const runs = async ($: EngineInterface, command: readonly string[]) => {
   try {
-    return (await $.process.run([name, '-c', ''])).exitCode === 0
+    return (await $.process.run([...command, '-c', ''])).exitCode === 0
   } catch {
     return false
   }
 }
 
 const pickPython = async ($: EngineInterface) => {
-  if (await runs($, 'python3')) return 'python3'
-  return (await runs($, 'python')) ? 'python' : 'python3'
+  for (const command of PYTHONS) if (await runs($, command)) return command
+  return PYTHONS[0]!
 }
 
 const interpreter = ($: EngineInterface) => (python ??= pickPython($))
 
 // The script reads the options from its environment, as it does when Claude Code runs it as a hook.
 const goonWith = async ($: EngineInterface, args: string[], stdin?: string) =>
-  $.process.run([await interpreter($), `${$.plugin.root}/hooks/goon.py`, ...args], {
+  $.process.run([...(await interpreter($)), `${$.plugin.root}/hooks/goon.py`, ...args], {
     env: optionEnv,
     ...(stdin === undefined ? {} : { stdin, timeoutMs: HOOK_TIMEOUT_MS }),
   })
@@ -155,6 +158,43 @@ const onLimit = async ($: EngineInterface) => {
   await chooseMessage($, sessionId, seen)
 }
 
+type LastCall = { notedAt: number; resetsAt: string; choice: string }
+
+const readLastCall = (text: string): LastCall | undefined => {
+  try {
+    const { notedAt, resetsAt, choice } = JSON.parse(text)
+    return typeof notedAt === 'number' && typeof resetsAt === 'string' && typeof choice === 'string' ? { notedAt, resetsAt, choice } : undefined
+  } catch {
+    return undefined
+  }
+}
+
+const lastCallPath = async ($: EngineInterface, sessionId: string) => {
+  const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
+  return `${(await $.env.get('CLAUDE_CONFIG_DIR')) ?? `${home}/.claude`}/last-call/${sessionId}.json`
+}
+
+// Timelord's Last call asks, once the turn has ended, what to do at the reset; Goon carries out "here" and "fresh".
+const watchLastCall = async ($: EngineInterface, seen: number) => {
+  const sessionId = await $.session.id()
+  const path = await lastCallPath($, sessionId)
+  while (turns === seen && (await $.fs.exists(path))) {
+    const marker = readLastCall(await $.fs.read(path))
+    if (!marker || marker.notedAt < turnStartedAt || Date.parse(marker.resetsAt) < (await $.clock.now())) return
+    if (marker.choice !== 'ask') return marker.choice === 'here' || marker.choice === 'fresh' ? onLastCall($, sessionId, marker.choice, seen) : undefined
+    await new Promise(resolve => $.clock.after(LAST_CALL_POLL_MS, () => resolve(undefined)))
+  }
+}
+
+// goon.py registers the session for its reset either way: a closed session is resumed or restarted from there.
+const onLastCall = async ($: EngineInterface, sessionId: string, choice: string, seen: number) => {
+  const { exitCode, stdout } = await goon($, 'lastcall', '--session', sessionId, '--quiet', quietHours)
+  if (exitCode !== 0 || !stdout.trim() || turns !== seen) return
+  const at = Number(JSON.parse(stdout).resumeAt) * 1000
+  if (choice === 'here') return arm($, sessionId, at)
+  toast($, `Goon will go on with this work in a fresh session at ${new Date(at).toISOString().slice(11, 16)} UTC`)
+}
+
 // A reopened session has no timer: the stored resume time re-arms it, and stale ones are dropped.
 const restore = async ($: EngineInterface) => {
   const sessionId = await $.session.id()
@@ -209,6 +249,8 @@ export const register: Register = (on, options) => {
   on('turn.complete', async ($, e, next) => {
     if (e.agentId === undefined && e.reason === 'error') {
       void onLimit($).catch(error => $.ui.log(`goon: could not arm: ${error}`, { to: 'debug' }))
+    } else if (e.agentId === undefined) {
+      void watchLastCall($, turns).catch(error => $.ui.log(`goon: Last call: ${error}`, { to: 'debug' }))
     }
     return next(e)
   }).catch(($, e, next) => next(e))
@@ -216,6 +258,7 @@ export const register: Register = (on, options) => {
   on('turn.start', async ($, e, next) => {
     if (e.agentId === undefined) {
       turns += 1
+      turnStartedAt = await $.clock.now()
       await disarm($, await $.session.id())
     }
     return next(e)

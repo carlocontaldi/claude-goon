@@ -1,0 +1,190 @@
+import json
+import os
+import subprocess
+import sys
+from datetime import timedelta
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_goon import NOW, SESSION, WithDirs, chat_row, stamp  # noqa: E402
+
+HOOKS = Path(__file__).resolve().parent.parent / 'hooks'
+sys.path.insert(0, str(HOOKS))
+import goon  # noqa: E402
+import goon_handoff as handoff  # noqa: E402
+
+RESET = NOW + timedelta(hours=4)
+EPOCH = int(RESET.timestamp())
+ANSWERED_MS = (NOW + timedelta(minutes=1)).timestamp() * 1000
+
+
+def user_row(text, at=NOW):
+    return {'type': 'user', 'timestamp': stamp(at), 'message': {'role': 'user', 'content': text}}
+
+
+def edit_row(path, at=NOW):
+    block = {'type': 'tool_use', 'name': 'Edit', 'input': {'file_path': path}}
+    return {'type': 'assistant', 'timestamp': stamp(at), 'message': {'role': 'assistant', 'content': [block]}}
+
+
+def reply_row(text, at=NOW):
+    block = {'type': 'text', 'text': text}
+    return {'type': 'assistant', 'timestamp': stamp(at), 'message': {'role': 'assistant', 'content': [block]}}
+
+
+class WithLastCall(WithDirs):
+    """A Last call marker written by Timelord for SESSION, with Goon's marker folder pointed at it."""
+
+    def setUp(self):
+        super().setUp()
+        self.markers = self.claude / 'last-call'
+        self.markers.mkdir()
+        patcher = mock.patch.object(goon, 'LAST_CALL_DIR', self.markers)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def mark(self, choice, path, **extra):
+        marker = {
+            'sessionId': SESSION,
+            'cwd': str(self.cwd),
+            'transcriptPath': str(path),
+            'kind': 'five_hour',
+            'percentUsed': 99,
+            'resetsAt': RESET.strftime('%Y-%m-%dT%H:%M:%S.000Z'),
+            'notedAt': NOW.timestamp() * 1000,
+            'choice': choice,
+            'answeredAt': ANSWERED_MS,
+            **extra,
+        }
+        (self.markers / f'{SESSION}.json').write_text(json.dumps(marker))
+
+    def last_call_record(self, path, choice):
+        last = {'choice': choice, 'answered_at': ANSWERED_MS, 'noted_at': NOW.timestamp() * 1000}
+        return {**self.record(path), 'limit': '5-hour limit', 'last_call': last}
+
+
+class LastCallRegisterTest(WithLastCall):
+    def test_a_choice_is_registered_for_its_reset_and_a_watcher_waits_for_it(self):
+        path = self.transcript(user_row('fix the importer'))
+        self.mark('fresh', path, progressPath='/w/PROGRESS.md')
+        with mock.patch.object(goon, 'spawn_detached') as spawn:
+            reply = goon.last_call(SESSION, '')
+        [record] = goon.take_pending(EPOCH)
+        self.assertEqual(
+            record['last_call'],
+            {**self.last_call_record(path, 'fresh')['last_call'], 'progress_path': '/w/PROGRESS.md'},
+        )
+        self.assertEqual(record['limit'], '5-hour limit')
+        spawn.assert_called_once_with('wait', json.dumps({'epoch': EPOCH, 'label': '5-hour limit'}).encode())
+        self.assertEqual(reply, {'resetAt': EPOCH, 'resumeAt': EPOCH + 60})
+
+    def test_an_unanswered_or_left_last_call_registers_nothing(self):
+        path = self.transcript(user_row('fix the importer'))
+        for choice in ('ask', 'leave'):
+            with self.subTest(choice=choice):
+                self.mark(choice, path)
+                with mock.patch.object(goon, 'spawn_detached') as spawn:
+                    self.assertIsNone(goon.last_call(SESSION, ''))
+                spawn.assert_not_called()
+                self.assertFalse(goon.has_pending(EPOCH))
+
+    def test_a_marker_without_a_readable_reset_time_registers_nothing(self):
+        self.mark('here', self.transcript(user_row('fix the importer')), resetsAt='')
+        with mock.patch.object(goon, 'spawn_detached') as spawn:
+            self.assertIsNone(goon.last_call(SESSION, ''))
+        spawn.assert_not_called()
+
+
+class DecideLastCallTest(WithLastCall):
+    def test_a_fresh_choice_starts_a_new_session_even_while_the_old_one_is_open(self):
+        self.open_session()
+        path = self.transcript(user_row('fix the importer'), reply_row('/w/PROGRESS.md'))
+        self.assertEqual(goon.decide(self.last_call_record(path, 'fresh')), 'fresh')
+
+    def test_resume_here_is_left_to_the_mod_while_open_and_resumed_once_closed(self):
+        path = self.transcript(user_row('fix the importer'), reply_row('/w/PROGRESS.md'))
+        self.assertEqual(goon.decide(self.last_call_record(path, 'here')), 'resume')
+        self.open_session()
+        self.assertEqual(goon.decide(self.last_call_record(path, 'here')), 'open')
+
+    def test_a_prompt_typed_after_the_answer_means_the_person_went_on(self):
+        later = NOW + timedelta(minutes=5)
+        path = self.transcript(user_row('fix the importer'), reply_row('saved'), user_row('one more thing', later))
+        for choice in ('here', 'fresh'):
+            with self.subTest(choice=choice):
+                self.assertEqual(goon.decide(self.last_call_record(path, choice)), 'continued')
+
+
+class LaunchFreshTest(WithLastCall):
+    def test_a_fresh_session_starts_in_the_folder_with_the_progress_file_and_a_digest(self):
+        path = self.transcript(
+            user_row('fix the importer'),
+            edit_row('/w/importer.py'),
+            edit_row('/w/PROGRESS.md'),
+            edit_row('/w/importer.py'),
+            reply_row('Saved.\n/w/PROGRESS.md'),
+        )
+        record = self.last_call_record(path, 'fresh')
+        record['last_call']['progress_path'] = '/w/PROGRESS.md'
+        with mock.patch.object(goon, 'claude_binary', return_value='/bin/claude'):
+            with mock.patch.object(goon, 'start_supervisor') as start:
+                self.assertEqual(goon.launch_fresh(record, EPOCH), 'fresh-started')
+        [[job]] = [call.args for call in start.call_args_list]
+        digest_path = self.dir / 'handoff' / f'{SESSION}-{EPOCH}.md'
+        self.assertTrue(job['fresh'])
+        self.assertEqual(job['cwd'], str(self.cwd))
+        self.assertIn('1. Read /w/PROGRESS.md', job['message'])
+        self.assertIn(f'2. Read {digest_path}', job['message'])
+        digest = digest_path.read_text(encoding='utf-8')
+        self.assertIn('1. fix the importer', digest)
+        self.assertIn('- /w/PROGRESS.md (1 edit)\n- /w/importer.py (2 edits)', digest)
+        self.assertIn("## Claude's last message\nSaved.\n/w/PROGRESS.md", digest)
+
+    def test_a_fresh_run_has_no_resume_flag(self):
+        argv = goon.resume_argv('/bin/claude', None, {'resume_permission_mode': ''})
+        self.assertEqual(argv[:4], ['/bin/claude', '-p', '--input-format', 'stream-json'])
+        self.assertNotIn('--resume', argv)
+
+
+class PromptTextTest(WithDirs):
+    def test_only_what_the_person_typed_counts_as_a_request(self):
+        rows = [
+            user_row('fix the importer'),
+            user_row(
+                [
+                    {'type': 'text', 'text': '<system-reminder>x</system-reminder>'},
+                    {'type': 'text', 'text': 'and test it'},
+                ]
+            ),
+            user_row([{'type': 'tool_result', 'tool_use_id': 't', 'content': 'ok'}]),
+            user_row('Last call, a note from the user sent by Timelord: usage limit almost reached.\nStop.'),
+            {**user_row('meta'), 'isMeta': True},
+            chat_row('assistant'),
+        ]
+        self.assertEqual(
+            [handoff.prompt_text(row) for row in rows], ['fix the importer', 'and test it', None, None, None, None]
+        )
+
+    def test_many_requests_keep_the_first_and_the_last_eight(self):
+        path = self.transcript(*(user_row(f'request {n}') for n in range(1, 13)))
+        text = handoff.digest(self.record(path), {'noted_at': 0})
+        self.assertIn('1. request 1\n(3 requests in between left out)\n5. request 5', text)
+        self.assertNotIn('request 4\n', text)
+
+    def test_the_digest_shows_the_status_and_latest_commits_of_the_repository(self):
+        env = {**os.environ, 'GIT_AUTHOR_NAME': 'Test', 'GIT_AUTHOR_EMAIL': 'test@example.com'}
+        env.update(GIT_COMMITTER_NAME='Test', GIT_COMMITTER_EMAIL='test@example.com')
+        for argv in (['init', '-q'], ['commit', '-q', '--allow-empty', '-m', 'add the importer']):
+            subprocess.run(['git', '-C', str(self.cwd), *argv], check=True, env=env)
+        (self.cwd / 'new.py').write_text('x = 1\n')
+        text = handoff.digest(self.record(self.transcript(user_row('fix the importer'))), {'noted_at': 0})
+        self.assertIn('?? new.py', text)
+        self.assertRegex(text, r'Latest commits:\n[0-9a-f]+ \d{4}-\d\d-\d\d add the importer')
+
+    def test_a_repository_with_no_commits_shows_its_status_and_no_commit_list(self):
+        subprocess.run(['git', '-C', str(self.cwd), 'init', '-q'], check=True)
+        (self.cwd / 'new.py').write_text('x = 1\n')
+        text = handoff.digest(self.record(self.transcript(user_row('fix the importer'))), {'noted_at': 0})
+        self.assertIn('?? new.py', text)
+        self.assertNotIn('Latest commits:', text)

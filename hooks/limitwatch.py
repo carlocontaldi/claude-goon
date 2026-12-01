@@ -1,5 +1,5 @@
 # Vendored from claude-meridiana: edit it there and run sync.py.
-# body sha256: 9ce0f12a5e505a3f7329b662aeffa493e7ce8909169d0989e8a1a089ff7cc544
+# body sha256: 32ac551f11ae547e42af302849f9a7569a9d0973a2fc7c19d5802add76bdd5c7
 """Reading a Claude Code usage-limit error, waiting for its reset and pushing to ntfy; shared by Portavoce and Goon."""
 
 from __future__ import annotations
@@ -21,9 +21,9 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, available_timezones
 
 if os.name == 'nt':
     import msvcrt
@@ -67,6 +67,7 @@ else:
             fcntl.flock(fd, fcntl.LOCK_UN)
 
 
+LOCAL_TIME = timezone(timedelta(0), 'local')  # stands for the machine's own zone, whose offset changes by date
 MARGIN = timedelta(seconds=60)  # pad past the stated time so nothing happens before the limit has lifted
 RECENT = timedelta(minutes=5)  # a limit error older than this is not the one that stopped the turn
 WINDOW_WAIT = timedelta(days=8)
@@ -192,16 +193,29 @@ def announcement(restored: list[Cap], pending: list[Cap]) -> str:
     return text
 
 
+def zone_named(name: str) -> tzinfo | None:
+    """The zone a limit message names; None if unknown. With no zone database (Windows without tzdata): local time."""
+    if name == 'UTC':
+        return timezone.utc
+    try:
+        return ZoneInfo(name)
+    except (KeyError, ValueError, OSError):
+        # Claude Code states a reset in the zone of the machine it runs on, which is this one.
+        return None if available_timezones() else LOCAL_TIME
+
+
 def parse_reset(text: str, at: datetime) -> datetime | None:
     """Reset time a limit message states as UTC, or None if absent or in an unknown zone."""
     m = RESET.search(text)
     if not m:
         return None
     mon, day, year, hh, mm, ap, tz = m.groups()
-    try:
-        zone = timezone.utc if tz == 'UTC' else ZoneInfo(tz)
-    except (KeyError, ValueError, OSError):
+    zone = zone_named(tz)
+    if zone is None:
         return None
+    is_local = zone is LOCAL_TIME
+    if is_local:
+        zone = at.astimezone().tzinfo  # the offset now; the date found below is put back in local time with its own
     now = at.astimezone(zone)
     hour, minute = int(hh) % 12 + (12 if ap == 'pm' else 0), int(mm or 0)
     if mon:
@@ -213,6 +227,8 @@ def parse_reset(text: str, at: datetime) -> datetime | None:
         d = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
         if d <= now:
             d += timedelta(days=1)
+    if is_local:
+        d = d.replace(tzinfo=None).astimezone()  # local time on that date, with that date's daylight-saving offset
     return d.astimezone(timezone.utc)
 
 

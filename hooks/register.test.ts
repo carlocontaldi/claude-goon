@@ -42,22 +42,24 @@ const world = (on: Parameters<typeof mock.clock>[0], stdout: string, entries: Re
   const submitted: string[] = []
   const lookups: string[][] = []
   const ran: { command: string | undefined; args: string[]; env?: Record<string, string> }[] = []
-  const python = { hasPython3: true }
+  const python = { hasPython3: true, hasPython: true }
   const hooked: string[] = []
   on('session.id', () => ({ value: 'sess-1' }))
   on('classic.StopFailure', () => ({}))
   on('process.run', async (_, e) => {
-    const rest = e.argv.slice(2)
+    const script = e.argv.findIndex(arg => arg.endsWith('.py'))
+    const rest = e.argv.slice(script + 1)
     const result = { stderr: '', isStdoutTruncated: false, isStderrTruncated: false }
-    if (e.argv[1] === '-c') {
-      return { value: { ...result, exitCode: e.argv[0] === 'python3' && !python.hasPython3 ? 127 : 0, stdout: '' } }
+    if (script < 0) {
+      const isMissing = (e.argv[0] === 'python3' && !python.hasPython3) || (e.argv[0] === 'python' && !python.hasPython)
+      return { value: { ...result, exitCode: isMissing ? 127 : 0, stdout: '' } }
     }
     if (rest.length === 0) {
       hooked.push(e.init?.stdin ?? '')
       return { value: { ...result, exitCode: 0, stdout: '' } }
     }
     if (rest[0] === 'topic' || rest[0] === 'test') {
-      ran.push({ command: e.argv[0], args: rest, env: e.init?.env })
+      ran.push({ command: e.argv.slice(0, script).join(' '), args: rest, env: e.init?.env })
       return { value: { ...result, exitCode: 0, stdout: `ran ${rest.join(' ')}\n` } }
     }
     if (rest[0] === 'plan') {
@@ -110,6 +112,66 @@ const world = (on: Parameters<typeof mock.clock>[0], stdout: string, entries: Re
 
 const reply = (resumeAt: number) => JSON.stringify({ resetAt: RESET / 1000, resumeAt: resumeAt / 1000, window: 'five_hour' })
 const limit = reply(RESET + MARGIN)
+
+const ended = { reason: 'answer', answer: 'saved', durationMs: 1, isAborted: false, turnId: 't2' } as const
+const LAST_CALL = '/home/t/.claude/last-call/sess-1.json'
+
+// Timelord's Last call marker for this session, whose choice a test changes as the person answers.
+const lastCallWorld = (on: Parameters<typeof mock.clock>[0], notedAt = START + 10) => {
+  const marker = { notedAt, resetsAt: new Date(RESET).toISOString(), choice: 'ask' }
+  on('env.get', (_, e) => ({ value: e.name === 'HOME' ? '/home/t' : undefined }))
+  on('fs.exists', (_, e) => ({ value: e.path === LAST_CALL }))
+  on('fs.read', () => ({ value: JSON.stringify(marker) }))
+  return marker
+}
+
+test('after Last call, "Resume here" continues the session a minute after the reset', async ($, on) => {
+  const { clock, submitted, lookups } = world(on, limit)
+  const marker = lastCallWorld(on)
+  await $.turn.start({ turnId: 't2', text: 'go' })
+
+  await $.turn.complete(ended)
+  await clock.advance(5_000)
+  marker.choice = 'here'
+  await clock.advance(5_000)
+  await clock.settle()
+  expect(lookups.map(argv => argv.slice(-5))).toEqual([['lastcall', '--session', 'sess-1', '--quiet', '']])
+
+  await clock.advance(RESET + MARGIN - START - 10_000)
+  expect(submitted).toEqual([TEXT])
+})
+
+test('after Last call, "Resume in a fresh session" registers it and sends nothing here', async ($, on) => {
+  const { clock, submitted, lookups, toasts } = world(on, limit)
+  const marker = lastCallWorld(on)
+  marker.choice = 'fresh'
+  await $.turn.start({ turnId: 't2', text: 'go' })
+
+  await $.turn.complete(ended)
+  await clock.settle()
+  await clock.advance(RESET + MARGIN - START)
+
+  expect(lookups).toHaveLength(1)
+  expect(toasts).toContain('🐕‍🦺 Goon will go on with this work in a fresh session at 09:01 UTC')
+  expect(submitted).toEqual([])
+})
+
+test('a Last call from an earlier turn, or "Leave it", starts nothing', async ($, on) => {
+  const { clock, lookups } = world(on, limit)
+  const marker = lastCallWorld(on, START - 1)
+  marker.choice = 'here'
+  await $.turn.start({ turnId: 't2', text: 'go' })
+  await $.turn.complete(ended)
+  await clock.settle()
+  const fromEarlier = lookups.length
+
+  marker.notedAt = START + 10
+  marker.choice = 'leave'
+  await $.turn.complete(ended)
+  await clock.settle()
+
+  expect([fromEarlier, lookups.length]).toEqual([0, 0])
+})
 
 test('a limit stop continues the session a minute after the reset', async ($, on) => {
   const { clock, store, submitted, lookups } = world(on, limit)
@@ -352,6 +414,15 @@ test('the script runs under python when python3 does not', async ($, on) => {
   await $.command.run(slash('topic'))
   await $.command.run(slash('test'))
   expect(ran.map(run => run.command)).toEqual(['python', 'python'])
+})
+
+test('the script runs under py -3 when neither python3 nor python does', async ($, on) => {
+  const { ran, python } = world(on, limit)
+  python.hasPython3 = false
+  python.hasPython = false
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await $.command.run(slash('topic'))
+  expect(ran.map(run => run.command)).toEqual(['py -3'])
 })
 
 test('a topic set in the options reaches the script', { options: { ntfy_topic: ' my-topic ' } }, async ($, on) => {
