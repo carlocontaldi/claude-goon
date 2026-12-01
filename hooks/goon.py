@@ -319,6 +319,8 @@ def decide(record: dict) -> str:
     if last_call and prompted_after(Path(record['transcript_path']), last_call['answered_at']):
         return 'continued'
     if last_call and last_call['choice'] == 'fresh':
+        if not is_enabled_for(DIR, record['session_id']):
+            return 'session-off'
         return 'fresh' if Path(record['cwd']).is_dir() else 'no-cwd'
     blocked = True if last_call else is_blocked(Path(record['transcript_path']))
     if blocked is None:

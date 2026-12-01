@@ -115,6 +115,11 @@ class DecideLastCallTest(WithLastCall):
             with self.subTest(choice=choice):
                 self.assertEqual(goon.decide(self.last_call_record(path, choice)), 'continued')
 
+    def test_a_fresh_choice_is_not_started_for_a_session_switched_off(self):
+        path = self.transcript(user_row('fix the importer'), reply_row('/w/PROGRESS.md'))
+        goon.choose(goon.DIR, SESSION, enabled=False)
+        self.assertEqual(goon.decide(self.last_call_record(path, 'fresh')), 'session-off')
+
 
 class LaunchFreshTest(WithLastCall):
     def test_a_fresh_session_starts_in_the_folder_with_the_progress_file_and_a_digest(self):
