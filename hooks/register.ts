@@ -26,27 +26,28 @@ const disarm = async ($: EngineInterface, sessionId: string) => {
   await $.store.delete(KEY_PREFIX + sessionId)
 }
 
-// `python3` where it runs, else `python`: a Windows install often has only `python`, a Linux one only `python3`.
-let python: Promise<string> | undefined
+// The first that runs: Linux often has only `python3`, Windows `python`, and a default python.org install only `py`.
+const PYTHONS: readonly (readonly string[])[] = [['python3'], ['python'], ['py', '-3']]
+let python: Promise<readonly string[]> | undefined
 
-const runs = async ($: EngineInterface, name: string) => {
+const runs = async ($: EngineInterface, command: readonly string[]) => {
   try {
-    return (await $.process.run([name, '-c', ''])).exitCode === 0
+    return (await $.process.run([...command, '-c', ''])).exitCode === 0
   } catch {
     return false
   }
 }
 
 const pickPython = async ($: EngineInterface) => {
-  if (await runs($, 'python3')) return 'python3'
-  return (await runs($, 'python')) ? 'python' : 'python3'
+  for (const command of PYTHONS) if (await runs($, command)) return command
+  return PYTHONS[0]!
 }
 
 const interpreter = ($: EngineInterface) => (python ??= pickPython($))
 
 // The script reads the options from its environment, as it does when Claude Code runs it as a hook.
 const goonWith = async ($: EngineInterface, args: string[], stdin?: string) =>
-  $.process.run([await interpreter($), `${$.plugin.root}/hooks/goon.py`, ...args], {
+  $.process.run([...(await interpreter($)), `${$.plugin.root}/hooks/goon.py`, ...args], {
     env: optionEnv,
     ...(stdin === undefined ? {} : { stdin, timeoutMs: HOOK_TIMEOUT_MS }),
   })

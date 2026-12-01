@@ -42,22 +42,24 @@ const world = (on: Parameters<typeof mock.clock>[0], stdout: string, entries: Re
   const submitted: string[] = []
   const lookups: string[][] = []
   const ran: { command: string | undefined; args: string[]; env?: Record<string, string> }[] = []
-  const python = { hasPython3: true }
+  const python = { hasPython3: true, hasPython: true }
   const hooked: string[] = []
   on('session.id', () => ({ value: 'sess-1' }))
   on('classic.StopFailure', () => ({}))
   on('process.run', async (_, e) => {
-    const rest = e.argv.slice(2)
+    const script = e.argv.findIndex(arg => arg.endsWith('.py'))
+    const rest = e.argv.slice(script + 1)
     const result = { stderr: '', isStdoutTruncated: false, isStderrTruncated: false }
-    if (e.argv[1] === '-c') {
-      return { value: { ...result, exitCode: e.argv[0] === 'python3' && !python.hasPython3 ? 127 : 0, stdout: '' } }
+    if (script < 0) {
+      const isMissing = (e.argv[0] === 'python3' && !python.hasPython3) || (e.argv[0] === 'python' && !python.hasPython)
+      return { value: { ...result, exitCode: isMissing ? 127 : 0, stdout: '' } }
     }
     if (rest.length === 0) {
       hooked.push(e.init?.stdin ?? '')
       return { value: { ...result, exitCode: 0, stdout: '' } }
     }
     if (rest[0] === 'topic' || rest[0] === 'test') {
-      ran.push({ command: e.argv[0], args: rest, env: e.init?.env })
+      ran.push({ command: e.argv.slice(0, script).join(' '), args: rest, env: e.init?.env })
       return { value: { ...result, exitCode: 0, stdout: `ran ${rest.join(' ')}\n` } }
     }
     if (rest[0] === 'plan') {
@@ -352,6 +354,15 @@ test('the script runs under python when python3 does not', async ($, on) => {
   await $.command.run(slash('topic'))
   await $.command.run(slash('test'))
   expect(ran.map(run => run.command)).toEqual(['python', 'python'])
+})
+
+test('the script runs under py -3 when neither python3 nor python does', async ($, on) => {
+  const { ran, python } = world(on, limit)
+  python.hasPython3 = false
+  python.hasPython = false
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+  await $.command.run(slash('topic'))
+  expect(ran.map(run => run.command)).toEqual(['py -3'])
 })
 
 test('a topic set in the options reaches the script', { options: { ntfy_topic: ' my-topic ' } }, async ($, on) => {
