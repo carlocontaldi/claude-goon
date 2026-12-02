@@ -121,6 +121,48 @@ class DecideLastCallTest(WithLastCall):
         self.assertEqual(goon.decide(self.last_call_record(path, 'fresh')), 'session-off')
 
 
+class CancelledLastCallTest(WithLastCall):
+    """Timelord's bell rewrites the marker to Leave it: Goon reads it again where it acts."""
+
+    def cancelled_record(self, choice='here'):
+        path = self.transcript(user_row('fix the importer'), reply_row('/w/PROGRESS.md'))
+        self.mark('leave', path)
+        return self.last_call_record(path, choice)
+
+    def test_a_cancelled_continuation_is_not_resumed_or_started_fresh(self):
+        for choice in ('here', 'fresh'):
+            with self.subTest(choice=choice):
+                self.assertEqual(goon.decide(self.cancelled_record(choice)), 'session-off')
+
+    def test_an_answer_that_still_says_continue_is_acted_on(self):
+        path = self.transcript(user_row('fix the importer'), reply_row('/w/PROGRESS.md'))
+        self.mark('here', path)
+        self.assertEqual(goon.decide(self.last_call_record(path, 'here')), 'resume')
+
+    def test_a_leave_it_marker_of_another_last_call_does_not_cancel_this_one(self):
+        record = self.cancelled_record()
+        self.mark('leave', record['transcript_path'], notedAt=NOW.timestamp() * 1000 + 1)
+        self.assertEqual(goon.decide(record), 'resume')
+
+    def test_a_session_with_no_last_call_is_not_cancelled_by_an_old_marker(self):
+        path = self.transcript(user_row('fix the importer'))
+        self.mark('leave', path)
+        self.assertFalse(goon.last_call_cancelled(self.record(path)))
+
+    def test_the_mod_gets_no_plan_for_a_cancelled_session_and_one_for_any_other(self):
+        record = self.cancelled_record()
+        payload = {key: record[key] for key in ('session_id', 'cwd', 'transcript_path')}
+        goon.register(EPOCH, payload, {'last_call': record['last_call']})
+        self.assertIsNone(goon.plan(SESSION))
+        self.mark('here', record['transcript_path'])
+        self.assertIsNotNone(goon.plan(SESSION))
+
+    def test_the_list_says_it_was_cancelled(self):
+        text = goon.describe(EPOCH, self.cancelled_record())
+        self.assertIn('Last call cancelled in Timelord: nothing will be sent', text)
+        self.assertNotIn('will send', text)
+
+
 class DescribeLastCallTest(WithLastCall):
     def test_a_last_call_session_is_listed_as_waiting_not_as_continued(self):
         path = self.transcript(user_row('fix the importer'), reply_row('/w/PROGRESS.md'))

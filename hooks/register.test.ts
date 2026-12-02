@@ -156,6 +156,34 @@ test('after Last call, "Resume in a fresh session" registers it and sends nothin
   expect(submitted).toEqual([])
 })
 
+test('a Last call answer changed later is acted on: Leave it cancels the continuation, "Resume here" restores it', async ($, on) => {
+  const { clock, store, submitted, toasts } = world(on, limit)
+  const marker = lastCallWorld(on)
+  const answer = (choice: string, answeredAt: number) => Object.assign(marker, { choice, answeredAt })
+  await $.turn.start({ turnId: 't2', text: 'go' })
+
+  await $.turn.complete(ended)
+  await clock.advance(5_000)
+  answer('here', START + 5_000)
+  await clock.advance(5_000)
+  await clock.settle()
+  expect(store.has('armed:sess-1')).toBe(true)
+
+  answer('leave', START + 20_000)
+  await clock.advance(30_000) // once an answer is in, the marker is read every 30 s
+  await clock.settle()
+  expect(store.has('armed:sess-1')).toBe(false)
+  expect(toasts).toContain('🐕‍🦺 Last call cancelled: this session will not be continued')
+
+  answer('here', START + 70_000)
+  await clock.advance(30_000)
+  await clock.settle()
+  expect(store.has('armed:sess-1')).toBe(true)
+
+  await clock.advance(RESET + MARGIN - START)
+  expect(submitted).toEqual([TEXT])
+})
+
 test('a Last call from an earlier turn, or "Leave it", starts nothing', async ($, on) => {
   const { clock, lookups } = world(on, limit)
   const marker = lastCallWorld(on, START - 1)

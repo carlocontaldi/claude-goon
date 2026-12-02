@@ -311,6 +311,16 @@ def power(word: str) -> str:
     return 'Goon is on.' if is_enabled() else 'Goon is off: nothing is resumed until /goon on.'
 
 
+def last_call_cancelled(record: dict) -> bool:
+    """Whether Timelord's marker for this Last call now says Leave it: the person cancelled the continuation."""
+    chosen = record.get('last_call')
+    if not chosen:
+        return False
+    marker = read_json(LAST_CALL_DIR / f'{record["session_id"]}.json')
+    same_call = isinstance(marker, dict) and marker.get('notedAt', 0) == chosen['noted_at']
+    return same_call and marker.get('choice') == 'leave'
+
+
 def decide(record: dict) -> str:
     """What to do with an interrupted session at the reset: an outcome label, 'resume' to start it."""
     if not is_enabled():
@@ -318,6 +328,8 @@ def decide(record: dict) -> str:
     last_call = record.get('last_call')
     if last_call and prompted_after(Path(record['transcript_path']), last_call['answered_at']):
         return 'continued'
+    if last_call_cancelled(record):
+        return 'session-off'
     if last_call and last_call['choice'] == 'fresh':
         if not is_enabled_for(DIR, record['session_id']):
             return 'session-off'
@@ -542,6 +554,8 @@ def plan(session_id: str) -> dict | None:
     """What to send the session now and the presets to pick from; None while Goon or the session is off."""
     if not is_enabled() or not is_enabled_for(DIR, session_id):
         return None
+    if any(last_call_cancelled(record) for _, record in pending_records() if record['session_id'] == session_id):
+        return None
     return {'message': message_for(DIR, session_id, option('resume_text')), 'presets': presets(DIR)}
 
 
@@ -581,6 +595,8 @@ def describe(epoch: int, record: dict) -> str:
     own = session_choice(DIR, session_id)
     if own.get('enabled') is False:
         lines.append('  switched off for this session: nothing will be sent')
+    elif last_call_cancelled(record):
+        lines.append('  Last call cancelled in Timelord: nothing will be sent')
     elif last_call and last_call.get('choice') == 'fresh':
         lines.append('  will continue in a fresh session in the same folder')
     else:
