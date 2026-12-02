@@ -10,6 +10,7 @@ const MORE = 'More presets…'
 const HOOK_TIMEOUT_MS = 20_000
 const DOG = '🐕‍🦺' // Goon's mark, in front of what it shows the person
 const LAST_CALL_POLL_MS = 5_000
+const LAST_CALL_SLOW_POLL_MS = 30_000 // once an answer is in, only a cancel or a new answer is waited for, possibly for hours
 
 let quietHours = ''
 let optionEnv: Record<string, string> = {}
@@ -158,12 +159,12 @@ const onLimit = async ($: EngineInterface) => {
   await chooseMessage($, sessionId, seen)
 }
 
-type LastCall = { notedAt: number; resetsAt: string; choice: string }
+type LastCall = { notedAt: number; resetsAt: string; choice: string; answeredAt: number }
 
 const readLastCall = (text: string): LastCall | undefined => {
   try {
-    const { notedAt, resetsAt, choice } = JSON.parse(text)
-    return typeof notedAt === 'number' && typeof resetsAt === 'string' && typeof choice === 'string' ? { notedAt, resetsAt, choice } : undefined
+    const { notedAt, resetsAt, choice, answeredAt } = JSON.parse(text)
+    return typeof notedAt === 'number' && typeof resetsAt === 'string' && typeof choice === 'string' ? { notedAt, resetsAt, choice, answeredAt: Number(answeredAt) || 0 } : undefined
   } catch {
     return undefined
   }
@@ -175,14 +176,29 @@ const lastCallPath = async ($: EngineInterface, sessionId: string) => {
 }
 
 // Timelord's Last call asks, once the turn has ended, what to do at the reset; Goon carries out "here" and "fresh".
+// The answer can change while the session stays open (Timelord's bell cancels it or asks again): each new one is acted on.
 const watchLastCall = async ($: EngineInterface, seen: number) => {
   const sessionId = await $.session.id()
   const path = await lastCallPath($, sessionId)
+  let handled = ''
+  let isContinuing = false
   while (turns === seen && (await $.fs.exists(path))) {
     const marker = readLastCall(await $.fs.read(path))
     if (!marker || marker.notedAt < turnStartedAt || Date.parse(marker.resetsAt) < (await $.clock.now())) return
-    if (marker.choice !== 'ask') return marker.choice === 'here' || marker.choice === 'fresh' ? onLastCall($, sessionId, marker.choice, seen) : undefined
-    await new Promise(resolve => $.clock.after(LAST_CALL_POLL_MS, () => resolve(undefined)))
+    const answer = `${marker.choice}@${marker.answeredAt}`
+    if (marker.choice !== 'ask' && answer !== handled) {
+      handled = answer
+      if (marker.choice === 'here' || marker.choice === 'fresh') {
+        isContinuing = true
+        await onLastCall($, sessionId, marker.choice, seen)
+      } else if (isContinuing) {
+        isContinuing = false
+        await disarm($, sessionId)
+        toast($, 'Last call cancelled: this session will not be continued')
+      }
+    }
+    const pollMs = handled === '' ? LAST_CALL_POLL_MS : LAST_CALL_SLOW_POLL_MS
+    await new Promise(resolve => $.clock.after(pollMs, () => resolve(undefined)))
   }
 }
 

@@ -15,9 +15,9 @@ A Claude Code plugin that tells interrupted sessions to go on. When a usage limi
 reset time the limit message states, then sends the session a resume message. The waiting costs no tokens; only the
 resumed turn does.
 
-<p1 align="center">
+<p align="center">
   <img src="assets/goon-banner.png" alt="" width="1280"><br>
-</p1>
+</p>
 
 Two halves share the work, so a session is brought back whether or not its window is still open:
 
@@ -44,26 +44,30 @@ sessions that were closed.
 
 ## Requirements
 
-- Linux or Windows (uses `fcntl.flock` on Linux and `msvcrt.locking` on Windows; CI runs the tests on Linux and on
-  Windows), Python 3.9 or newer with the standard library only, and `claude` on the machine. The StopFailure hook is
-  registered three times, and the script does its work once for all deliveries (see below). One is a shell command in
-  `hooks/hooks.json`, which Claude Code runs under Bash (on Windows, Git for Windows, its default hook shell there). The
-  second is a PowerShell copy of that command, for Windows without Git for Windows; where PowerShell is missing, as on
-  most Linux machines, it fails with a line in Claude Code's debug log and nothing else. The third is a
-  `classic.StopFailure` hook in the plugin's module, which needs no shell. Where Claude Code seats its built-in
-  `cc-plugin-sec-default` plugin (a Team or Enterprise plan, or a machine with managed settings) the module hook is
-  skipped, with the notice "its classic.StopFailure hook was skipped", and the command hook does the work. On Windows
-  without Git for Windows, the PowerShell copy does the work; its launcher tests run under Windows PowerShell 5.1 and
-  PowerShell 7, and it has not yet run in a real session. The hook and the slash commands run the first of `python3`,
-  `python` and `py -3` that works (a default python.org install on Windows puts only `py` on the PATH). The module hook
-  needs Claude Code 2.1.286 or later: it ran on every one of the 42 builds published from 2.1.286 to 2.1.331 against a
-  fake API that answers 429, and earlier builds ignore a plugin's modules. `tests/e2e_stopfailure.py` runs each hook
-  alone against that fake API; with `--real-login` it runs under your own login, where only the command hook is expected
-  to run. CI runs it on 2.1.286, 2.1.325 and the newest build. Python on Windows has no time zone database unless
-  `tzdata` is installed; without it, a reset stated in a named zone is read in the machine's own time zone, which is the
-  zone Claude Code states it in.
+- Linux or Windows, Python 3.9 or newer with the standard library only, and `claude` on the machine. Locks use
+  `fcntl.flock` on Linux and `msvcrt.locking` on Windows; CI runs the tests on both.
+- Python on Windows has no time zone database unless `tzdata` is installed. Without it, a reset stated in a named zone
+  is read in the machine's own zone, which is the zone Claude Code states it in.
+- The hook and the slash commands run the first of `python3`, `python` and `py -3` that works (a default python.org
+  install on Windows puts only `py` on the PATH).
 - To read whether a session is open, the watcher lists `~/.claude/sessions/*.json`, a registry Claude Code keeps but
   does not document. If it cannot be read, closed sessions are skipped and logged rather than guessed at.
+
+The StopFailure hook is registered three times, and the script does its work once for all deliveries (see
+[Install](#install)):
+
+1. A shell command in `hooks/hooks.json`, which Claude Code runs under Bash (on Windows, Git for Windows, its default
+   hook shell there).
+2. A PowerShell copy of that command, for Windows without Git for Windows. Where PowerShell is missing, as on most Linux
+   machines, it fails with a line in Claude Code's debug log and nothing else.
+3. A `classic.StopFailure` hook in the plugin's module, which needs no shell. It needs Claude Code 2.1.286 or later: it
+   ran on every one of the 42 builds published from 2.1.286 to 2.1.331 against a fake API that answers 429, and earlier
+   builds ignore a plugin's modules.
+
+Where Claude Code seats its built-in `cc-plugin-sec-default` plugin (a Team or Enterprise plan, or a machine with
+managed settings), the module hook is skipped, with the notice "its classic.StopFailure hook was skipped", and the
+command hook does the work. On Windows without Git for Windows, the PowerShell copy does the work; its launcher tests
+run under Windows PowerShell 5.1 and PowerShell 7, and it has not yet run in a real session.
 
 ## Install
 
@@ -132,9 +136,9 @@ continued the session, and at the session's next limit stop.
 ## After Timelord's Last call
 
 [Claude Timelord](https://github.com/carlocontaldi/claude-timelord) tells a working session to save its progress and
-stop when a usage limit reaches 99% (its Last call), then asks what to do at the reset and writes the answer to
-`~/.claude/last-call/<session id>.json`. Goon reads it when that session's turn ends and acts at the reset plus a
-minute, after quiet hours, and only if nobody typed into the session after answering:
+stop when a usage limit reaches 99% (its Last call, which `/timelord ring` also starts on demand), then asks what to do
+at the reset and writes the answer to `~/.claude/last-call/<session id>.json`. Goon reads it when that session's turn
+ends and acts at the reset plus a minute, after quiet hours, and only if nobody typed into the session after answering:
 
 - *Resume here*: as after a limit stop. An open session gets your Goon message from the mod inside it; a closed one
   is resumed headless.
@@ -147,6 +151,10 @@ minute, after quiet hours, and only if nobody typed into the session after answe
 - *Leave it*, or no answer: nothing.
 
 Both count toward the five resumes per session and day.
+
+Goon reads the answer again where it acts, so Timelord's bell can change it. Cancelling the continuation writes *Leave
+it*: the timer of an open session is disarmed, the watcher resumes or starts nothing, and `/goon list` says `Last call
+cancelled in Timelord: nothing will be sent`. While the session stays open, a new answer is picked up too.
 
 ## See what is waiting
 
@@ -169,13 +177,18 @@ Both count toward the five resumes per session and day.
   last prompt: please fix the importer
 ```
 
-An entry gives the first eight characters of the id and the session's title (Claude Code's own, or the folder name when
-it has none), then whether the session is open or closed, its folder and git branch, the size of its transcript (a guide
-to how much a resume re-reads), its cost so far, its model, the limit and its reset time, the message it will get (or
-`will continue in a fresh session in the same folder` after that Last call answer) or that it is switched off, and its
-last prompt. Goon reads the title, prompt, branch, model, cost and size from the
-transcript when it sees the limit and keeps them in `~/.claude/goon/pending/`. Open or closed and the message are worked
-out again each time you list.
+An entry shows:
+
+- the first eight characters of the id and the session's title (Claude Code's own, or the folder name when it has none);
+- whether the session is open or closed, its folder and git branch;
+- the size of its transcript (a guide to how much a resume re-reads), its cost so far and its model;
+- the limit and its reset time;
+- the message it will get (or `will continue in a fresh session in the same folder` after that Last call answer), or
+  that it is switched off;
+- its last prompt.
+
+Goon reads the title, prompt, branch, model, cost and size from the transcript when it sees the limit and keeps them in
+`~/.claude/goon/pending/`. Open or closed and the message are worked out again each time you list.
 
 Two entries carry an extra line. A session that has already moved on shows `already continued: Goon will leave it
 alone`. A session that only the mod inside it knows about (the `StopFailure` hook did not register it, so no watcher has
@@ -236,30 +249,37 @@ All nine values are optional.
 > edits are approved), the unattended run does what it allows without asking. Changing the mode before your credits run
 > out is up to you; set the option to `manual` to pin the mode that asks, and Goon holds those prompts instead.
 
-A closed session that reaches a permission prompt is paused, not refused: Goon keeps the prompt open and pushes `A
-resumed session is waiting on a permission prompt for <tool>.` (with *Name sessions in notifications* on, `"<title>"`
+**A permission prompt.** A closed session that reaches one is paused, not refused: Goon keeps the prompt open and pushes
+`A resumed session is waiting on a permission prompt for <tool>.` (with *Name sessions in notifications* on, `"<title>"`
 replaces `A resumed session`). The run is ended after 24 hours, as is any resumed run that lasts that long without a
-prompt. Answering the prompt from Goon is not built yet. With an email set, Goon sends one email per limit reset, titled
-`🐕‍🦺▶️ Interrupted Claude sessions resumed`, and one more for each resumed session that reaches a prompt. Every email
-ends with the signature `— Claude Goon`; a push to the phone alone does not. When [Claude
-Portavoce](https://github.com/carlocontaldi/claude-portavoce) is installed with the same email address and its push time
-is within five seconds of Goon's resume time, the two send one email, from Goon: Portavoce's announcement first, then
-Goon's summary (`Your 5-hour limit has reset. You can continue. Goon: resumed 2 closed sessions.`), under the title
-`🐕‍🦺▶️ Claude limit restored, interrupted sessions resumed`. Goon claims the email before it resumes any session, and
-reads Portavoce's note once the sessions are resumed, waiting up to two minutes for it while Portavoce is known to be
-coming. When Goon has nothing to report (every session had already continued, or Goon is off), Portavoce sends its own
-email. If Portavoce decided to send its own first (Goon had not claimed within 10 minutes), Goon pushes without an
-email. Portavoce still pushes to its own topic, without an email. If the shared folder `~/.claude/meridiana/` cannot be
-used, Goon logs `no hand-over` and sends its own email. The free ntfy tier allows five emails a day.
+prompt.
 
-What leaves your machine: one HTTPS request to ntfy.sh (or `GOON_NTFY_URL`) per reset, with the topic in the URL, your
-email and token in headers next to a fixed title that starts with a dog and an arrow emoji (none with *Show the dog
-emoji* off; sent as an RFC 2047 encoded word, which ntfy decodes) and the address of the logo on
-raw.githubusercontent.com (the `Icon` header; the ntfy app on your phone downloads the image, this machine does not),
-and a one-line body of counts (or the tool's name, for a prompt). No project names, paths or session ids. With *Name
-sessions in notifications* on, the body also has one line per session (at most eight) with its title or folder name.
-Claude Code writes the title from your conversation, so it can name a project or a customer, and anyone who knows the
-topic can read it.
+**Email.** With an email set, Goon sends one email per limit reset, titled `🐕‍🦺▶️ Interrupted Claude sessions resumed`,
+and one more for each resumed session that reaches a prompt. Every email ends with the signature `— Claude Goon`; a push
+to the phone alone does not.
+
+**One email with Portavoce.** When [Claude Portavoce](https://github.com/carlocontaldi/claude-portavoce) is installed
+with the same email address and its push time is within five seconds of Goon's resume time, the two send one email, from
+Goon, under the title `🐕‍🦺▶️ Claude limit restored, interrupted sessions resumed`: Portavoce's announcement first, then
+Goon's summary (`Your 5-hour limit has reset. You can continue. Goon: resumed 2 closed sessions.`).
+
+- Goon claims the email before it resumes any session, and reads Portavoce's note once the sessions are resumed, waiting
+  up to two minutes for it while Portavoce is known to be coming.
+- Portavoce still pushes to its own topic, without an email.
+- With nothing to report (every session had already continued, or Goon is off), Portavoce sends its own email.
+- If Portavoce decided to send its own first (Goon had not claimed within 10 minutes), Goon pushes without an email.
+- If the shared folder `~/.claude/meridiana/` cannot be used, Goon logs `no hand-over` and sends its own email.
+
+**What leaves your machine.** One HTTPS request to ntfy.sh (or `GOON_NTFY_URL`) per reset.
+
+- **URL:** the topic.
+- **Headers:** your email and token; a fixed title that starts with a dog and an arrow emoji (none with *Show the dog
+  emoji* off; sent as an RFC 2047 encoded word, which ntfy decodes); and `Icon`, the address of the logo on
+  raw.githubusercontent.com (the ntfy app on your phone downloads the image, this machine does not).
+- **Body:** one line of counts (or the tool's name, for a prompt). No project names, paths or session ids. With *Name
+  sessions in notifications* on, the body also has one line per session (at most eight) with its title or folder name.
+  Claude Code writes the title from your conversation, so it can name a project or a customer, and anyone who knows the
+  topic can read it.
 
 ## Set up ntfy
 
@@ -297,18 +317,18 @@ machine the clock is often UTC, which is what quiet hours without a zone mean th
 
 ## Limits
 
-- Not yet seen on a real limit: that the VS Code panel delivers a `turn.complete` with `reason: 'error'` for a
-  usage-limit stop, how the mod and the built-in wait interact when both are armed, and the question that asks for a
-  session's message (tested against a mocked dialog; the `/goon` commands were run in a real `claude -p` session). The
-  `StopFailure` hook is known to fire on real 5-hour and weekly limits, which Portavoce relies on. A headless resume of
-  a real session, and the plugin loading in a real session, were run; the rest is covered by tests against fake `claude`
-  and ntfy.
+- Not yet seen on a real limit:
+  - that the VS Code panel delivers a `turn.complete` with `reason: 'error'` for a usage-limit stop;
+  - how the mod and the built-in wait interact when both are armed;
+  - the question that asks for a session's message (tested against a mocked dialog; the `/goon` commands were run in a
+    real `claude -p` session).
+- Run for real: the `StopFailure` hook fires on real 5-hour and weekly limits, which Portavoce relies on; a headless
+  resume of a real session; the plugin loading in a real session. The rest is covered by tests against fake `claude` and
+  ntfy.
 - A paused prompt cannot be answered yet: the session stays paused until its run is ended after 24 hours or you stop it.
 - A headless resume loads the whole conversation again, as continuing by hand would. Several large sessions resumed
   together can use a lot of the window.
 - An open session without the mod loaded (started before the plugin was installed) is reported, not resumed.
-- A session only the mod knows about is continued while it stays open. If it is closed before its resume time, nothing
-  continues it, because no watcher was started for it.
 - A reboot or shutdown ends a pending watcher, and nothing re-arms it.
 - The watcher waits for a window limit up to 8 days and for a spend cap up to 35; a reset further off is logged and not
   watched.
@@ -319,6 +339,10 @@ machine the clock is often UTC, which is what quiet hours without a zone mean th
 python3 -m unittest discover -s tests
 claude plugin test .
 ```
+
+`tests/e2e_stopfailure.py` runs each hook alone against the fake API that answers 429. With `--real-login` it runs under
+your own login, where only the command hook is expected to run. CI runs it on Claude Code 2.1.286, 2.1.325 and the
+newest build.
 
 ## Develop
 
