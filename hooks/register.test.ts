@@ -287,15 +287,41 @@ test('clearing the conversation forgets the limit', async ($, on) => {
   expect([...store.keys()]).toEqual([])
 })
 
-test('a draft in the prompt box holds the resume until it is gone', async ($, on) => {
+test('a draft that changed in the last minute holds the resume until Goon has seen it untouched for a minute', async ($, on) => {
+  const { clock, submitted, draft } = world(on, limit)
+  draft.text = 'half a thought'
+
+  await $.turn.complete(stopped)
+  await clock.settle()
+  await clock.advance(RESET - START + MARGIN - 20_000)
+  draft.text = 'half a thought, and more' // seen changed at the resume time, the first check after the peek
+  await clock.advance(20_000)
+  expect(submitted).toEqual([])
+  await clock.advance(30_000)
+  expect(submitted).toEqual([])
+
+  await clock.advance(30_000)
+  expect(submitted).toEqual([TEXT])
+})
+
+test('a draft left untouched for a minute before the resume does not hold it', async ($, on) => {
   const { clock, submitted, draft } = world(on, limit)
   draft.text = 'half a thought'
 
   await $.turn.complete(stopped)
   await clock.settle()
   await clock.advance(RESET - START + MARGIN)
-  expect(submitted).toEqual([])
-  await clock.advance(120_000)
+  expect(submitted).toEqual([TEXT])
+})
+
+test('a draft cleared while Goon waits lets the resume go at the next check', async ($, on) => {
+  const { clock, submitted, draft } = world(on, limit)
+
+  await $.turn.complete(stopped)
+  await clock.settle()
+  await clock.advance(RESET - START + MARGIN - 5_000)
+  draft.text = 'half a thought'
+  await clock.advance(5_000)
   expect(submitted).toEqual([])
 
   draft.text = ''
@@ -305,11 +331,12 @@ test('a draft in the prompt box holds the resume until it is gone', async ($, on
 
 test('a turn started while Goon waits for the typing to stop ends the wait', async ($, on) => {
   const { clock, store, submitted, draft } = world(on, limit)
-  draft.text = 'half a thought'
 
   await $.turn.complete(stopped)
   await clock.settle()
-  await clock.advance(RESET - START + MARGIN)
+  await clock.advance(RESET - START + MARGIN - 5_000)
+  draft.text = 'half a thought'
+  await clock.advance(5_000)
   await $.turn.start({ text: 'sent it', turnId: 't2' })
 
   draft.text = ''
@@ -505,11 +532,12 @@ test('the message is read from the script when it fires: a change made while wai
 
 test('a message changed while Goon waits for the typing to stop is the one sent after it', async ($, on) => {
   const { clock, submitted, draft, plan } = world(on, limit)
-  draft.text = 'half a thought'
 
   await $.turn.complete(stopped)
   await clock.settle()
-  await clock.advance(RESET - START + MARGIN)
+  await clock.advance(RESET - START + MARGIN - 5_000)
+  draft.text = 'half a thought'
+  await clock.advance(5_000)
   plan.message = 'Go on and wrap up'
   draft.text = ''
   await clock.advance(30_000)

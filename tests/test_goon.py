@@ -488,6 +488,11 @@ class SendTestTest(WithDirs):
         self.assertEqual((headers['Title'], headers['Tags']), ('Claude Goon test', 'service_dog,bell'))
         self.assertIn(b'the topic works', body)
 
+    def test_an_email_without_a_token_is_left_out_so_ntfy_does_not_refuse_the_push(self):
+        self.assertTrue(goon.push('Waiting on a permission prompt.', self.settings, goon.PROMPT_TITLE))
+        [(_, headers, _)] = self.server.requests
+        self.assertNotIn('Email', headers)
+
     def test_with_the_dog_off_the_test_push_drops_the_dog_tag(self):
         goon.send_test({**self.settings, 'show_dog': 'false'})
         [(_, headers, _)] = self.server.requests
@@ -548,6 +553,8 @@ class FakeNtfyHandler(http.server.BaseHTTPRequestHandler):
 FAKE_CLAUDE = """#!/usr/bin/env python3
 import json, os, sys, threading, time
 record = {'cwd': os.getcwd(), 'argv': sys.argv[1:], 'message': json.loads(sys.stdin.readline())}
+record['token'] = os.environ.get('CLAUDE_CODE_OAUTH_TOKEN')
+record['options'] = sorted(key for key in os.environ if key.startswith('CLAUDE_PLUGIN_OPTION_'))
 if os.environ.get('FAKE_MODE') == 'prompt':
     request = {'subtype': 'can_use_tool', 'tool_name': 'Write', 'input': {}}
     print(json.dumps({'type': 'control_request', 'request_id': 'r1', 'request': request}), flush=True)
@@ -558,6 +565,8 @@ if os.environ.get('FAKE_MODE') == 'prompt':
     record['after'] = line[0] if line else ''
 elif os.environ.get('FAKE_MODE') == 'hang':
     time.sleep(10)
+elif os.environ.get('FAKE_MODE') == 'signedout':
+    print(json.dumps({'type': 'result', 'is_error': True, 'result': 'Invalid API key. Please run /login'}), flush=True)
 else:
     print(json.dumps({'type': 'result', 'subtype': 'success', 'result': 'resumed ok'}), flush=True)
 open(os.environ['FAKE_CALLS'], 'w').write(json.dumps(record))
@@ -618,6 +627,29 @@ class SuperviseTest(WithFakeClaude):
         self.assertEqual(record['message'], {'type': 'user', 'message': {'role': 'user', 'content': 'carry on'}})
         self.assertEqual(Path(record['cwd']).resolve(), self.cwd.resolve())  # a Windows temp dir may have a short name
         self.assertIn('finished: resumed ok', '\n'.join(logged.output))
+
+    @mock.patch.dict(os.environ, {'CLAUDE_PLUGIN_OPTION_CLAUDE_TOKEN': 'sk-ant-oat-long'})
+    def test_a_claude_token_reaches_the_run_and_no_plugin_option_does(self):
+        goon.supervise(self.job(), goon.read_settings())
+        record = json.loads(self.calls.read_text())
+        self.assertEqual((record['token'], record['options']), ('sk-ant-oat-long', []))
+
+    def test_without_a_claude_token_the_run_uses_the_normal_sign_in(self):
+        goon.supervise(self.job(), goon.read_settings())
+        self.assertIsNone(json.loads(self.calls.read_text())['token'])
+
+    def test_only_sign_in_words_count_as_signed_out_not_a_number_that_contains_401(self):
+        self.assertIsNone(goon.SIGNED_OUT.search('Request req_014012 failed after 1401 ms'))
+        self.assertIsNone(goon.SIGNED_OUT.search('No catalog in the design folder'))
+        self.assertIsNotNone(goon.SIGNED_OUT.search('OAuth token has expired. Please run /login'))
+        self.assertIsNotNone(goon.SIGNED_OUT.search('API Error: 401 Unauthorized'))
+
+    @mock.patch.dict(os.environ, {'FAKE_MODE': 'signedout'})
+    def test_a_run_refused_for_a_lapsed_sign_in_is_reported_with_the_fix(self):
+        goon.supervise(self.job(), goon.read_settings())
+        [(_, _, body)] = self.server.requests
+        self.assertIn(b'Goon could not continue a session: Claude Code is signed out.', body)
+        self.assertIn(b'claude setup-token', body)
 
     def test_an_unset_text_falls_back_to_the_default(self):
         goon.supervise(self.job(), {**goon.read_settings(), 'resume_text': ''})
@@ -1208,6 +1240,13 @@ class ChoicesTest(WithDirs):
 class SessionInfoTest(WithDirs):
     def info(self, *rows):
         return limits.session_info(self.transcript(*rows))
+
+    def test_a_name_the_person_gave_wins_over_the_generated_title(self):
+        rows = [
+            {'type': 'custom-title', 'customTitle': 'Importer fix'},
+            {'type': 'ai-title', 'aiTitle': 'Fix the importer'},
+        ]
+        self.assertEqual(self.info(*rows)['title'], 'Importer fix')
 
     def test_the_newest_of_each_fact_wins(self):
         rows = [

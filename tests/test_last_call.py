@@ -2,6 +2,7 @@ import json
 import os
 import subprocess
 import sys
+import uuid
 from datetime import timedelta
 from pathlib import Path
 from unittest import mock
@@ -206,6 +207,67 @@ class LaunchFreshTest(WithLastCall):
         self.assertIn('1. fix the importer', digest)
         self.assertIn('- /w/PROGRESS.md (1 edit)\n- /w/importer.py (2 edits)', digest)
         self.assertIn("## Claude's last message\nSaved.\n/w/PROGRESS.md", digest)
+
+    def test_a_fresh_session_is_named_after_the_old_one_and_given_its_id_up_front(self):
+        record = self.last_call_record(self.transcript(reply_row('Saved.')), 'fresh')
+        record['title'] = 'Fix the importer'
+        with mock.patch.object(goon, 'claude_binary', return_value='/bin/claude'):
+            with mock.patch.object(goon, 'can_name_sessions', return_value=True):
+                with (
+                    mock.patch.object(goon, 'start_supervisor') as start,
+                    self.assertLogs(goon.logger, 'INFO') as logged,
+                ):
+                    goon.launch_fresh(record, EPOCH)
+        [[job]] = [call.args for call in start.call_args_list]
+        new_id, name = job['naming']
+        self.assertEqual(name, 'Follow-up: Fix the importer')
+        self.assertEqual(str(uuid.UUID(new_id)), new_id)
+        self.assertEqual(record['fresh_name'], 'Follow-up: Fix the importer')
+        self.assertIn(f'{SESSION[:8]}: fresh session {new_id}, "Follow-up: Fix the importer"', '\n'.join(logged.output))
+
+    def test_each_further_continuation_is_numbered(self):
+        name = goon.fresh_name
+        self.assertEqual(
+            name({'session_id': SESSION, 'title': 'Follow-up: Fix the importer'}), 'Follow-up #2: Fix the importer'
+        )
+        self.assertEqual(
+            name({'session_id': SESSION, 'title': 'Follow-up #2: Fix the importer'}), 'Follow-up #3: Fix the importer'
+        )
+        self.assertEqual(name({'session_id': SESSION, 'title': 'Follow-up #9: Fix it'}), 'Follow-up #10: Fix it')
+
+    def test_a_claude_without_the_naming_flags_starts_the_session_unnamed(self):
+        record = self.last_call_record(self.transcript(reply_row('Saved.')), 'fresh')
+        with mock.patch.object(goon, 'claude_binary', return_value='/bin/claude'):
+            with mock.patch.object(goon, 'can_name_sessions', return_value=False):
+                with mock.patch.object(goon, 'start_supervisor') as start:
+                    self.assertEqual(goon.launch_fresh(record, EPOCH), 'fresh-started')
+        [[job]] = [call.args for call in start.call_args_list]
+        self.assertNotIn('naming', job)
+        self.assertNotIn('fresh_name', record)
+
+    def test_a_named_fresh_run_passes_its_id_and_name(self):
+        argv = goon.resume_argv('/bin/claude', None, {'resume_permission_mode': ''}, ('1f2e', 'Follow-up: Fix it'))
+        self.assertEqual(argv[4:8], ['--session-id', '1f2e', '--name', 'Follow-up: Fix it'])
+
+    def test_naming_is_used_only_when_claude_lists_both_flags(self):
+        def helped(text):
+            return mock.patch.object(
+                goon.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, stdout=text)
+            )
+
+        with helped('  --session-id <uuid>\n  -n, --name <name>\n'):
+            self.assertTrue(goon.can_name_sessions('/bin/claude'))
+        with helped('  --session-id <uuid>\n'):
+            self.assertFalse(goon.can_name_sessions('/bin/claude'))
+        with mock.patch.object(goon.subprocess, 'run', side_effect=OSError):
+            self.assertFalse(goon.can_name_sessions('/bin/claude'))
+
+    def test_the_push_names_the_fresh_session(self):
+        record = {'session_id': SESSION, 'title': 'Fix the importer', 'fresh_name': 'Follow-up: Fix the importer'}
+        self.assertEqual(
+            goon.session_lines([(record, 'fresh-started')]),
+            '- Fix the importer: continued in a fresh session, "Follow-up: Fix the importer"',
+        )
 
     def test_a_fresh_run_has_no_resume_flag(self):
         argv = goon.resume_argv('/bin/claude', None, {'resume_permission_mode': ''})

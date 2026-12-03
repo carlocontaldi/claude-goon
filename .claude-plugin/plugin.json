@@ -1,6 +1,6 @@
 {
   "name": "goon",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "description": "Resumes the Claude Code sessions a usage limit interrupted, as soon as the limit resets.",
   "author": { "name": "Carlo Contaldi" },
   "license": "MIT",
@@ -61,10 +61,17 @@
       "required": false,
       "sensitive": true
     },
+    "claude_token": {
+      "type": "string",
+      "title": "Claude token for headless runs",
+      "description": "Optional. A long-lived token from `claude setup-token`. The sessions Goon runs headless use it, so they keep working after your sign-in expires; open sessions keep their own sign-in.",
+      "required": false,
+      "sensitive": true
+    },
     "show_dog": {
       "type": "boolean",
       "title": "Show the dog emoji",
-      "description": "On by default. Includes \ud83d\udc15\ud83e\uddba at the start of ntfy push and email titles; turn off for plain titles. The in-session question chip and toasts keep the emoji.",
+      "description": "On by default. Includes \ud83d\udc15\u200d\ud83e\uddba at the start of ntfy push and email titles; turn off for plain titles. The in-session question chip and toasts keep the emoji.",
       "default": true,
       "required": false
     }

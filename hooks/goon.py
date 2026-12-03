@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -164,6 +165,27 @@ def session_label(record: dict) -> str:
     return record.get('title') or Path(record.get('cwd') or '').name or record['session_id'][:8]
 
 
+FOLLOW_UP = re.compile(r'^Follow-up(?: #(\d+))?: (.+)$')
+
+
+def fresh_name(record: dict) -> str:
+    """The fresh session's name in the session list: "Follow-up: <title>", then "Follow-up #2: <title>" and on."""
+    label = session_label(record)
+    match = FOLLOW_UP.match(label)
+    return f'Follow-up #{int(match[1] or 1) + 1}: {match[2]}' if match else f'Follow-up: {label}'
+
+
+def can_name_sessions(binary: str) -> bool:
+    """Whether this claude takes `--session-id` and `--name`; asking costs no tokens."""
+    try:
+        shown = subprocess.run(
+            [binary, '--help'], capture_output=True, text=True, encoding='utf-8', timeout=30, check=False
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return '--session-id' in shown.stdout and '--name' in shown.stdout
+
+
 def allow_resume(session_id: str, now: datetime) -> bool:
     """Count a resume of the session; False once MAX_RESUMES fall in one day."""
     path = DIR / 'resumes' / f'{session_id}.json'
@@ -210,6 +232,7 @@ def read_settings() -> dict[str, str]:
         'ntfy_token',
         'push_details',
         'show_dog',
+        'claude_token',
     )
     settings = {n: option(n) for n in names}
     settings['ntfy_topic'] = effective_topic(settings['ntfy_topic'], DIR / 'topic', TOPIC_PREFIX)
@@ -224,14 +247,26 @@ def shows_dog(settings: dict[str, str]) -> bool:
     return settings['show_dog'].lower() not in ('false', '0', 'no', 'off')
 
 
-def resume_argv(binary: str, session_id: str | None, settings: dict[str, str]) -> list[str]:
+def resume_argv(
+    binary: str, session_id: str | None, settings: dict[str, str], naming: tuple[str, str] | None = None
+) -> list[str]:
     """Headless resume over stream-json (no session: a fresh one); permission prompts then come to us, not refused."""
     argv = [binary, *(['--resume', session_id] if session_id else []), '-p', '--input-format', 'stream-json']
+    if naming:
+        argv += ['--session-id', naming[0], '--name', naming[1]]
     argv += ['--output-format', 'stream-json']
     argv += ['--verbose', '--permission-prompt-tool', 'stdio']
     if settings['resume_permission_mode'] in PERMISSION_MODES:
         argv += ['--permission-mode', settings['resume_permission_mode']]
     return argv
+
+
+def claude_env(settings: dict[str, str]) -> dict[str, str]:
+    """A headless run's environment: a `claude setup-token` token outlives the sign-in; no plugin option leaks in."""
+    env = {key: value for key, value in os.environ.items() if not key.startswith('CLAUDE_PLUGIN_OPTION_')}
+    if settings['claude_token']:
+        env['CLAUDE_CODE_OAUTH_TOKEN'] = settings['claude_token']
+    return env
 
 
 def user_message(text: str) -> str:
@@ -254,8 +289,9 @@ def supervise(job: dict, settings: dict[str, str]) -> int:
     out = os.open(runs / f'{name}-{job["epoch"]}.log', os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     try:
         process = subprocess.Popen(
-            resume_argv(job['binary'], None if job.get('fresh') else job['session_id'], settings),
+            resume_argv(job['binary'], None if job.get('fresh') else job['session_id'], settings, job.get('naming')),
             cwd=job['cwd'],
+            env=claude_env(settings),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=out,
@@ -287,6 +323,9 @@ def supervise(job: dict, settings: dict[str, str]) -> int:
                 timer.start()
         elif event.get('type') == 'result':
             logger.info('%s: finished: %s', name, str(event.get('result'))[:120])
+            if event.get('is_error') and SIGNED_OUT.search(str(event.get('result'))):
+                who = f'"{job["label"]}"' if job.get('label') and wants_details(settings) else 'a session'
+                push(f'Goon could not continue {who}: {SIGNED_OUT_FIX}', settings, PROMPT_TITLE)
             break
     process.stdin.close()  # the engine waits for more input after a result, and exits on its end
     code = process.wait()
@@ -424,11 +463,16 @@ def launch_fresh(record: dict, epoch: int) -> str:
         'label': session_label(record),
         'fresh': True,
     }
+    if can_name_sessions(binary):
+        job['naming'] = (str(uuid.uuid4()), fresh_name(record))
     try:
         start_supervisor(job)
     except OSError as e:
         logger.info('could not start a fresh session for %s: %s', record['session_id'][:8], type(e).__name__)
         return 'failed'
+    if 'naming' in job:
+        record['fresh_name'] = job['naming'][1]
+        logger.info('%s: fresh session %s, "%s"', record['session_id'][:8], job['naming'][0], job['naming'][1])
     return 'fresh-started'
 
 
@@ -480,12 +524,18 @@ MAX_DETAIL_LINES = 8
 RESUMED_TITLE = '🐕‍🦺▶️ Interrupted Claude sessions resumed'
 MERGED_TITLE = '🐕‍🦺▶️ Claude limit restored, interrupted sessions resumed'
 PROMPT_TITLE = '🐕‍🦺 Claude Goon'
+SIGNED_OUT = re.compile(r'/login|\blog ?in\b|\bsign(?:ed)? ?(?:in|out)\b|\boauth\b|authenticat|\b401\b', re.IGNORECASE)
+SIGNED_OUT_FIX = (
+    'Claude Code is signed out. Run `claude auth login`, '
+    "or set a token from `claude setup-token` as Goon's Claude token."
+)
 
 
 def session_lines(results: list[tuple[dict, str]]) -> str:
     """One line per session Goon acted on or skipped, named by its title or folder, for a push that names them."""
     lines = [
         f'- {session_label(record)}: {OUTCOME_PHRASES[outcome]}'
+        + (f', "{record["fresh_name"]}"' if record.get('fresh_name') else '')
         for record, outcome in results
         if outcome in OUTCOME_PHRASES
     ]
@@ -504,7 +554,9 @@ def push(text: str, settings: dict[str, str], title: str, with_email: bool = Tru
         logger.info,
         title=title,
         icon=ICON_URL,
-        email=settings['notify_email'] if with_email else '',
+        email=settings['notify_email']
+        if with_email and can_email(settings)
+        else '',  # ntfy.sh refuses an anonymous email
         token=settings['ntfy_token'],
         signature='Claude Goon',
     )

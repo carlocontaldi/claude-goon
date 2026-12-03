@@ -22,9 +22,11 @@ resumed turn does.
 Two halves share the work, so a session is brought back whether or not its window is still open:
 
 - **Open sessions.** A mod inside the session notices the limit, arms a timer for the reset time plus a minute, and
-  submits the resume message into the same session and panel. If the prompt box holds a draft at that moment, it waits
-  and checks again every 30 seconds. A newer turn (you, or the built-in `/rate-limit-options` wait) cancels it. The
-  resume time is stored, so a session reopened before then is re-armed.
+  submits the resume message into the same session and panel. If the prompt box holds a draft that changed in the last
+  minute, it waits and checks again every 30 seconds; a draft left untouched for a minute does not hold it (Goon looks
+  at the box a minute before the resume time to know). Goon's message goes as its own prompt; whether the box keeps
+  your draft afterwards has not been checked. A newer turn (you, or the built-in `/rate-limit-options` wait)
+  cancels it. The resume time is stored, so a session reopened before then is re-armed.
 - **Closed sessions.** The plugin's StopFailure hook (it acts on the `rate_limit` error) starts a detached watcher per
   reset time. At reset plus a minute it checks each interrupted session: still ending in the limit error, and no running
   Claude Code process holding it. Those it resumes headless, one every 15 seconds, with `claude --resume <id>` over
@@ -136,9 +138,10 @@ continued the session, and at the session's next limit stop.
 ## After Timelord's Last call
 
 [Claude Timelord](https://github.com/carlocontaldi/claude-timelord) tells a working session to save its progress and
-stop when a usage limit reaches 99% (its Last call, which `/timelord ring` also starts on demand), then asks what to do
-at the reset and writes the answer to `~/.claude/last-call/<session id>.json`. Goon reads it when that session's turn
-ends and acts at the reset plus a minute, after quiet hours, and only if nobody typed into the session after answering:
+stop when a usage limit nears its end (its Last call, at 99% or earlier for a big session, which `/timelord ring` also
+starts on demand), then asks what to do at the reset and writes the answer to `~/.claude/last-call/<session id>.json`.
+Goon reads it when that session's turn ends and acts at the reset plus a minute, after quiet hours, and only if nobody
+typed into the session after answering:
 
 - *Resume here*: as after a limit stop. An open session gets your Goon message from the mod inside it; a closed one
   is resumed headless.
@@ -146,8 +149,12 @@ ends and acts at the reset plus a minute, after quiet hours, and only if nobody 
   progress file the old session named, then a digest Goon writes with no model to `~/.claude/goon/handoff/<session
   id>-<reset>.md`: the requests typed in the old session (the first, then the last eight), the files it changed, its
   last message, and the status and latest five commits of the repositories involved. The old transcript is named too, to
-  search for a detail the two miss. The new session is in Claude Code's session list for that folder, so you can open it
-  there.
+  search for a detail the two miss. The new session is named `Follow-up: <old session's title>`, and a follow-up of a
+  follow-up `Follow-up #2: <title>`, then `#3` and on, so you can find it in Claude Code's session list for that folder
+  and take it over there or, from that folder, with `claude --resume "Follow-up: <title>"`. With *Name sessions in
+  notifications* on, the push names it too. With no title, the old session's folder name or id prefix stands in. A name
+  you gave the old session with `/rename` wins over its generated title. The name costs nothing: Goon checks `claude
+  --help`, which sends no request, and a Claude Code without `--name` starts the session unnamed.
 - *Leave it*, or no answer: nothing.
 
 Both count toward the five resumes per session and day.
@@ -179,7 +186,8 @@ cancelled in Timelord: nothing will be sent`. While the session stays open, a ne
 
 An entry shows:
 
-- the first eight characters of the id and the session's title (Claude Code's own, or the folder name when it has none);
+- the first eight characters of the id and the session's title (the name you gave it, else Claude Code's own, else the
+  folder name);
 - whether the session is open or closed, its folder and git branch;
 - the size of its transcript (a guide to how much a resume re-reads), its cost so far and its model;
 - the limit and its reset time;
@@ -219,9 +227,12 @@ In any session:
 /goon preset remove 7
 ```
 
-From a shell, in the plugin folder (the same commands, for when every session is stopped):
+From a shell, for when every session is stopped, in the plugin folder
+(`~/.claude/plugins/cache/claude-goon/goon/<version>/` after a marketplace install). `command` takes `list`, `presets`,
+`preset`, `message` and `session`; the switch is `power`:
 
 ```
+python3 hooks/goon.py power off                               # on, off or status; exit code 3 while off
 python3 hooks/goon.py command list
 python3 hooks/goon.py command session 3f2a message 6
 python3 hooks/goon.py plan --session <whole session id>    # what would be sent now; exit code 3 while off
@@ -229,33 +240,37 @@ python3 hooks/goon.py plan --session <whole session id>    # what would be sent 
 
 ## Configure
 
-All nine values are optional.
+All ten values are optional. Their keys, for `--values-stdin` as in [Set up ntfy](#set-up-ntfy): `resume_text`,
+`resume_permission_mode`, `skip_while_typing`, `quiet_hours`, `push_details`, `ntfy_topic`, `notify_email`,
+`ntfy_token`, `claude_token`, `show_dog`.
 
 | Value | Meaning |
 | --- | --- |
 | Resume message | What an interrupted session is sent when nothing more specific was chosen. Default: `Go on`. `/goon message` overrides it. |
-| Wait while you are typing | On by default. An open session is not continued while its prompt box holds a draft. Closed sessions have no prompt box, so it does not apply to them. |
+| Wait while you are typing | On by default. An open session is not continued while its prompt box holds a draft that changed in the last minute; a draft left untouched for a minute does not hold it. Closed sessions have no prompt box, so it does not apply to them. |
 | Quiet hours | Off by default. A daily window such as `22:00-07:00` (24 h, this machine's clock) or `22:00-07:00 Europe/Lisbon`, in which nothing is resumed. A limit that resets inside it is acted on when the window ends, for open and closed sessions alike. An invalid window is logged and ignored. |
 | Permission mode for closed sessions | `acceptEdits`, `auto`, `dontAsk`, `plan` or `manual`, for headless resumes. Unset uses your settings, so a default mode of `bypassPermissions` there would apply to the unattended run. Anything else set here, `bypassPermissions` included, is ignored. |
 | Name sessions in notifications | Off by default. When on, the push and email also list each session by title (or folder name) with what Goon did with it, for example `- Fix the importer: resumed`. One setting for all sessions. |
 | Show the dog emoji | On by default. The push and email titles start with 🐕‍🦺; off gives plain titles, and the `/goon test` push loses its dog tag. The question chip and toasts inside a session keep the emoji. |
 | ntfy topic | Optional. Empty: a private topic Goon makes, `claude-goon-<random>` (see below). Set a name to use your own. |
-| Notification email | Also have ntfy email the summary. |
+| Notification email | Also have ntfy email the summary. Needs the access token too: ntfy.sh refuses an anonymous email. |
 | ntfy access token | Needed only for the email: ntfy.sh refuses emails from anonymous requests. |
+| Claude token for headless runs | A long-lived token from `claude setup-token`, for the sessions Goon runs headless. See [Stay signed in](#stay-signed-in). |
 
 > **Warning: a resume inherits your permission mode, and nobody is there to check it.** An open session continues under
 > its own mode. A closed one is resumed headless under the mode your settings give it, unless the option above is set.
 > If that mode is `bypassPermissions` (no prompts at all), `auto` (a classifier approves actions) or `acceptEdits` (file
-> edits are approved), the unattended run does what it allows without asking. Changing the mode before your credits run
-> out is up to you; set the option to `manual` to pin the mode that asks, and Goon holds those prompts instead.
+> edits are approved), the unattended run does what it allows without asking. To make these
+> runs stop at each prompt instead, set the option to `manual`: Goon then holds each prompt and tells you.
 
 **A permission prompt.** A closed session that reaches one is paused, not refused: Goon keeps the prompt open and pushes
 `A resumed session is waiting on a permission prompt for <tool>.` (with *Name sessions in notifications* on, `"<title>"`
 replaces `A resumed session`). The run is ended after 24 hours, as is any resumed run that lasts that long without a
 prompt.
 
-**Email.** With an email set, Goon sends one email per limit reset, titled `🐕‍🦺▶️ Interrupted Claude sessions resumed`,
-and one more for each resumed session that reaches a prompt. Every email ends with the signature `— Claude Goon`; a push
+**Email.** With an email and an ntfy access token set, Goon sends one email per limit reset, titled `🐕‍🦺▶️ Interrupted
+Claude sessions resumed`, and one more for each resumed session that reaches a prompt or is refused because Claude Code
+is signed out. Every email ends with the signature `— Claude Goon`; a push
 to the phone alone does not.
 
 **One email with Portavoce.** When [Claude Portavoce](https://github.com/carlocontaldi/claude-portavoce) is installed
@@ -270,16 +285,45 @@ Goon's summary (`Your 5-hour limit has reset. You can continue. Goon: resumed 2 
 - If Portavoce decided to send its own first (Goon had not claimed within 10 minutes), Goon pushes without an email.
 - If the shared folder `~/.claude/meridiana/` cannot be used, Goon logs `no hand-over` and sends its own email.
 
-**What leaves your machine.** One HTTPS request to ntfy.sh (or `GOON_NTFY_URL`) per reset.
+**What leaves your machine.** One HTTPS request to ntfy.sh (or `GOON_NTFY_URL`) per push, tried up to three times if it
+fails: one per reset, one per held permission prompt, one per run refused for a signed-out Claude Code, and `/goon
+test`.
 
 - **URL:** the topic.
-- **Headers:** your email and token; a fixed title that starts with a dog and an arrow emoji (none with *Show the dog
-  emoji* off; sent as an RFC 2047 encoded word, which ntfy decodes); and `Icon`, the address of the logo on
-  raw.githubusercontent.com (the ntfy app on your phone downloads the image, this machine does not).
-- **Body:** one line of counts (or the tool's name, for a prompt). No project names, paths or session ids. With *Name
-  sessions in notifications* on, the body also has one line per session (at most eight) with its title or folder name.
-  Claude Code writes the title from your conversation, so it can name a project or a customer, and anyone who knows the
-  topic can read it.
+- **Headers:** your email and ntfy token; a fixed title that starts with a dog emoji, plus an arrow on the reset report
+  (none with *Show the dog emoji* off; sent as an RFC 2047 encoded word, which ntfy decodes); and `Icon`, the address of
+  the logo on raw.githubusercontent.com (the ntfy app on your phone downloads the image, this machine does not). `/goon
+  test` is titled `Claude Goon test` and adds a `Tags` header.
+- **Body:** one line of counts (or the tool's name, for a prompt, or the signed-out notice). No project names, paths or
+  session ids. With *Name sessions in notifications* on, the body also has one line per session (at most eight) with its
+  title or folder name. Claude Code writes the title from your conversation, so it can name a project or a customer, and
+  anyone who knows the topic can read it.
+
+## Stay signed in
+
+Every session Goon runs headless (a closed one resumed, or a fresh session after Last call) signs in as Claude Code
+does. Some plans end a sign-in on a fixed date that renewing does not move; Claude Code warns days ahead ("this sign-in
+ends between ..."). After that date a headless run is refused, and an open session needs you to sign in again too.
+
+Give Goon a token that should outlive the sign-in (not yet tried with a real token):
+
+1. In a terminal, run `claude setup-token` (it needs a Claude subscription) and copy the token it prints.
+2. Store it as Goon's *Claude token for headless runs*, without leaving it in your shell history (bash or zsh):
+
+   ```
+   read -rs T && printf '{"claude_token": "%s"}' "$T" | claude plugin configure goon@claude-goon --values-stdin; unset T
+   ```
+
+Claude Code keeps it in its secure storage like the ntfy token. Goon passes it to each headless `claude` as
+`CLAUDE_CODE_OAUTH_TOKEN` and strips its own plugin options from that run's environment. The token itself stays in the
+run's environment: unless Claude Code hides it from tools, a resume under `auto` or `acceptEdits` that a prompt
+injection steers could read it. Open
+sessions keep their own sign-in: after the date, sign in again there (`claude auth login`, or `/login` in a session).
+
+If a headless run is refused because Claude Code is signed out, Goon pushes "Goon could not continue a session: Claude
+Code is signed out" with the two fixes (`claude auth login`, or a token from `claude setup-token` as Goon's Claude
+token), instead of saying nothing. None of this uses model tokens: the token is read from the settings and the push goes
+to ntfy.
 
 ## Set up ntfy
 
