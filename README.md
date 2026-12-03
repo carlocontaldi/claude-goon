@@ -311,14 +311,15 @@ Give Goon a token that should outlive the sign-in (not yet tried with a real tok
 2. Store it as Goon's *Claude token for headless runs*, without leaving it in your shell history (bash or zsh):
 
    ```
-   read -rs T && printf '{"claude_token": "%s"}' "$T" | claude plugin configure goon@claude-goon --values-stdin; unset T
+   read -rsp 'Paste the token: ' T; echo; [ -n "$T" ] && printf '{"claude_token": "%s"}' "$T" | claude plugin configure goon@claude-goon --values-stdin; unset T
    ```
 
-Claude Code keeps it in its secure storage like the ntfy token. Goon passes it to each headless `claude` as
-`CLAUDE_CODE_OAUTH_TOKEN` and strips its own plugin options from that run's environment. The token itself stays in the
-run's environment: unless Claude Code hides it from tools, a resume under `auto` or `acceptEdits` that a prompt
-injection steers could read it. Open
-sessions keep their own sign-in: after the date, sign in again there (`claude auth login`, or `/login` in a session).
+`claude plugin configure goon@claude-goon --json` then lists `claude_token` under `configured`; "No configuration
+changes" means nothing was pasted. Claude Code keeps it in its secure storage like the ntfy token. Goon passes it to
+each headless `claude` as `CLAUDE_CODE_OAUTH_TOKEN` and strips its own plugin options from that run's environment. The
+token itself stays in the run's environment: unless Claude Code hides it from tools, a resume under `auto` or
+`acceptEdits` that a prompt injection steers could read it. Open sessions keep their own sign-in: after the date, sign
+in again there (`claude auth login`, or `/login` in a session).
 
 If a headless run is refused because Claude Code is signed out, Goon pushes "Goon could not continue a session: Claude
 Code is signed out" with the two fixes (`claude auth login`, or a token from `claude setup-token` as Goon's Claude
