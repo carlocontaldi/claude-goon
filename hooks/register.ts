@@ -2,6 +2,7 @@ import type { EngineInterface, Register, Timer } from 'claude-code'
 
 const STALE_MS = 86_400_000
 const TYPING_RECHECK_MS = 30_000
+const DRAFT_IDLE_MS = 60_000 // a draft left untouched this long is not being written: it no longer holds the resume
 const KEY_PREFIX = 'armed:'
 const OFF_EXIT = 3 // goon.py's exit code for "switched off"; any other failure is a crash
 const RETRY_MS = 60_000
@@ -16,7 +17,10 @@ let quietHours = ''
 let optionEnv: Record<string, string> = {}
 let skipWhileTyping = true
 let timer: Timer | undefined
+let peekTimer: Timer | undefined
 let isWaitingForTyping = false
+let seenDraft = ''
+let draftChangedAtMs = 0
 let turns = 0
 let turnStartedAt = 0
 
@@ -25,6 +29,8 @@ const toast = ($: EngineInterface, text: string) => $.ui.toast(`${DOG} ${text}`)
 const disarm = async ($: EngineInterface, sessionId: string) => {
   timer?.cancel()
   timer = undefined
+  peekTimer?.cancel()
+  peekTimer = undefined
   isWaitingForTyping = false
   await $.store.delete(KEY_PREFIX + sessionId)
 }
@@ -86,6 +92,17 @@ const later = ($: EngineInterface, sessionId: string, delay: number) => {
   timer = $.clock.after(delay, () => void fire($, sessionId).catch(error => $.ui.log(`goon: ${error}`, { to: 'debug' })))
 }
 
+// When the draft last changed, as far as the samples show: each check, and one a minute before the resume.
+const sampleDraft = async ($: EngineInterface) => {
+  const text = (await $.prompt.read()).text
+  const nowMs = await $.clock.now()
+  if (text !== seenDraft) {
+    seenDraft = text
+    draftChangedAtMs = nowMs
+  }
+  return { text, idleMs: nowMs - draftChangedAtMs }
+}
+
 // The message and the switches are read from goon.py each time, so a change made while waiting counts.
 const fire = async ($: EngineInterface, sessionId: string) => {
   const { exitCode, plan } = await planFor($, sessionId)
@@ -99,10 +116,11 @@ const fire = async ($: EngineInterface, sessionId: string) => {
     later($, sessionId, RETRY_MS)
     return
   }
-  if (skipWhileTyping && (await $.prompt.read()).text.trim() !== '') {
+  const draft = skipWhileTyping ? await sampleDraft($) : undefined
+  if (draft && draft.text.trim() !== '' && draft.idleMs < DRAFT_IDLE_MS) {
     if (!isWaitingForTyping) toast($, 'Goon: waiting for you to finish typing')
     isWaitingForTyping = true
-    later($, sessionId, TYPING_RECHECK_MS)
+    later($, sessionId, Math.min(TYPING_RECHECK_MS, DRAFT_IDLE_MS - draft.idleMs))
     return
   }
   await disarm($, sessionId)
@@ -115,6 +133,12 @@ const arm = async ($: EngineInterface, sessionId: string, at: number) => {
   const delay = Math.max(0, at - (await $.clock.now()))
   timer?.cancel() // after the await, so two overlapping calls cannot both slip past it
   later($, sessionId, delay)
+  peekTimer?.cancel()
+  if (skipWhileTyping) {
+    peekTimer = $.clock.after(Math.max(0, delay - DRAFT_IDLE_MS), () =>
+      void sampleDraft($).catch(error => $.ui.log(`goon: ${error}`, { to: 'debug' })),
+    )
+  }
   await $.store.set(KEY_PREFIX + sessionId, at)
   toast($, `Goon will continue this session at ${new Date(at).toISOString().slice(11, 16)} UTC`)
 }
