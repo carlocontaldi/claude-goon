@@ -566,7 +566,7 @@ if os.environ.get('FAKE_MODE') == 'prompt':
 elif os.environ.get('FAKE_MODE') == 'hang':
     time.sleep(10)
 elif os.environ.get('FAKE_MODE') == 'signedout':
-    print(json.dumps({'type': 'result', 'is_error': True, 'result': 'Invalid API key · Please run /login'}), flush=True)
+    print(json.dumps({'type': 'result', 'is_error': True, 'result': 'Invalid API key. Please run /login'}), flush=True)
 else:
     print(json.dumps({'type': 'result', 'subtype': 'success', 'result': 'resumed ok'}), flush=True)
 open(os.environ['FAKE_CALLS'], 'w').write(json.dumps(record))
