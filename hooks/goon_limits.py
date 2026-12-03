@@ -34,6 +34,8 @@ def session_info(path: Path) -> dict:
         kind = row.get('type')
         if kind == 'ai-title':
             facts['title'] = one_line(row.get('aiTitle'), 100)
+        elif kind == 'custom-title':
+            facts['custom_title'] = one_line(row.get('customTitle'), 100)
         elif kind == 'last-prompt':
             facts['last_prompt'] = one_line(row.get('lastPrompt'), 200)
         elif kind == 'cost-state' and isinstance(row.get('totalCostUSD'), (int, float)):
@@ -46,6 +48,7 @@ def session_info(path: Path) -> dict:
         if not row.get('isSidechain'):
             facts['branch'] = one_line(row.get('gitBranch'), 100) or facts.get('branch')
             facts['cwd'] = one_line(row.get('cwd'), 500) or facts.get('cwd')
+    facts['title'] = facts.pop('custom_title', None) or facts.get('title')  # a name the person gave wins
     try:
         facts['size'] = path.stat().st_size
     except OSError:
