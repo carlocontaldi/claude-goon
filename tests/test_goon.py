@@ -545,6 +545,25 @@ class PowerTest(WithDirs):
                     goon.main(['power', word])
             self.assertEqual(stopped.exception.code, code, word)
 
+    @mock.patch.dict(os.environ, {'CLAUDE_PLUGIN_OPTION_CLAUDE_TOKEN': 'k-ant-oat01-first-letter-lost'})
+    def test_status_warns_of_a_claude_token_that_cannot_be_a_setup_token_without_showing_it(self):
+        with mock.patch.object(sys, 'stdout', io.StringIO()) as out, self.assertRaises(SystemExit):
+            goon.main(['power', 'status'])
+        self.assertIn("Goon is on. Goon's Claude token does not start with sk-ant-oat", out.getvalue())
+        self.assertNotIn('first-letter-lost', out.getvalue())
+
+    @mock.patch.dict(os.environ, {'CLAUDE_PLUGIN_OPTION_CLAUDE_TOKEN': 'k-ant-oat01-first-letter-lost'})
+    def test_switching_on_or_off_says_nothing_of_the_token(self):
+        with mock.patch.object(sys, 'stdout', io.StringIO()) as out, self.assertRaises(SystemExit):
+            goon.main(['power', 'on'])
+        self.assertEqual(out.getvalue(), 'Goon is on.\n')
+
+    @mock.patch.dict(os.environ, {'CLAUDE_PLUGIN_OPTION_CLAUDE_TOKEN': 'sk-ant-oat01-whole'})
+    def test_status_says_nothing_of_a_token_shaped_like_a_setup_token(self):
+        with mock.patch.object(sys, 'stdout', io.StringIO()) as out, self.assertRaises(SystemExit):
+            goon.main(['power', 'status'])
+        self.assertEqual(out.getvalue(), 'Goon is on.\n')
+
     def test_a_session_is_not_resumed_while_off(self):
         goon.power('off')
         self.assertEqual(goon.decide(self.record(self.transcript(limit_row()))), 'off')
@@ -680,6 +699,13 @@ class SuperviseTest(WithFakeClaude):
         [(_, _, body)] = self.server.requests
         self.assertIn(b'Goon could not continue a session: Claude Code is signed out.', body)
         self.assertIn(b'claude setup-token', body)
+
+    @mock.patch.dict(os.environ, {'FAKE_MODE': 'signedout', 'CLAUDE_PLUGIN_OPTION_CLAUDE_TOKEN': 'sk-ant-oat-revoked'})
+    def test_a_run_refused_while_a_claude_token_is_set_blames_the_token_not_the_sign_in(self):
+        goon.supervise(self.job(), goon.read_settings())
+        [(_, _, body)] = self.server.requests
+        self.assertIn(b"Goon could not continue a session: Claude refused Goon's Claude token.", body)
+        self.assertNotIn(b'signed out', body)
 
     def test_an_unset_text_falls_back_to_the_default(self):
         goon.supervise(self.job(), {**goon.read_settings(), 'resume_text': ''})

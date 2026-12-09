@@ -23,6 +23,7 @@ NOT_TYPED = (
     '<ide_',
     '<local-command',
     '<command-',
+    '<task-notification',
     'Last call, a note from the user sent by Timelord',
 )
 

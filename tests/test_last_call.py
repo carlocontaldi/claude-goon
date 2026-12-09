@@ -116,6 +116,12 @@ class DecideLastCallTest(WithLastCall):
             with self.subTest(choice=choice):
                 self.assertEqual(goon.decide(self.last_call_record(path, choice)), 'continued')
 
+    def test_a_background_task_reporting_back_after_the_answer_is_not_the_person_going_on(self):
+        later = NOW + timedelta(minutes=5)
+        notice = '<task-notification>\n<task-id>a8ba</task-id>\n<status>completed</status>\n</task-notification>'
+        path = self.transcript(user_row('fix the importer'), reply_row('saved'), user_row(notice, later))
+        self.assertEqual(goon.decide(self.last_call_record(path, 'fresh')), 'fresh')
+
     def test_a_fresh_choice_is_not_started_for_a_session_switched_off(self):
         path = self.transcript(user_row('fix the importer'), reply_row('/w/PROGRESS.md'))
         goon.choose(goon.DIR, SESSION, enabled=False)
@@ -181,6 +187,58 @@ class DescribeLastCallTest(WithLastCall):
         text = goon.describe(EPOCH, self.last_call_record(path, 'fresh'))
         self.assertIn('will continue in a fresh session in the same folder', text)
         self.assertNotIn('will send', text)
+
+
+class ContinueByHandTest(WithLastCall):
+    OTHER = '99999999-2222-3333-4444-555555555555'
+
+    def setUp(self):
+        super().setUp()
+        self.path = self.transcript(user_row('fix the importer'), reply_row('/w/PROGRESS.md'))
+        self.mark('leave', self.path, progressPath='/w/PROGRESS.md')
+        other = self.root / 'other.jsonl'
+        other.write_text(json.dumps(user_row('fix the exporter', NOW - timedelta(hours=1))) + '\n')
+        older = {
+            'sessionId': self.OTHER,
+            'cwd': str(self.cwd),
+            'transcriptPath': str(other),
+            'notedAt': NOW.timestamp() * 1000,
+        }
+        (self.markers / f'{self.OTHER}.json').write_text(json.dumps(older))
+
+    def test_the_latest_last_call_is_handed_over_with_its_progress_file_and_a_fresh_digest(self):
+        reply = goon.continue_by_hand('this-session', '')
+        [digest] = (self.dir / 'handoff').glob(f'{SESSION}-*.md')
+        self.assertEqual(reply['sessionId'], SESSION)
+        self.assertIn('1. Read /w/PROGRESS.md', reply['prompt'])
+        self.assertIn(f'2. Read {digest}', reply['prompt'])
+        self.assertIn('fix the importer', digest.read_text())
+
+    def test_a_last_call_already_continued_is_passed_over_for_an_older_one(self):
+        (self.dir / 'resumes').mkdir()
+        (self.dir / 'resumes' / f'{SESSION}.json').write_text(json.dumps([(NOW + timedelta(hours=4)).isoformat()]))
+        self.assertEqual(goon.continue_by_hand('this-session', '')['sessionId'], self.OTHER)
+
+    def test_a_last_call_handed_over_once_is_not_offered_again_unless_named(self):
+        first = goon.continue_by_hand('this-session', '')['sessionId']
+        self.assertEqual((first, goon.continue_by_hand('this-session', '')['sessionId']), (SESSION, self.OTHER))
+        self.assertEqual(goon.continue_by_hand('this-session', SESSION[:4])['sessionId'], SESSION)
+
+    def test_a_session_typed_into_after_its_answer_is_passed_over(self):
+        self.transcript(user_row('fix the importer'), user_row('one more thing', NOW + timedelta(minutes=5)))
+        self.assertEqual(goon.continue_by_hand('this-session', '')['sessionId'], self.OTHER)
+
+    def test_an_id_start_picks_an_older_last_call(self):
+        self.assertEqual(goon.continue_by_hand('this-session', '9999')['sessionId'], self.OTHER)
+
+    def test_the_session_asking_is_never_its_own_handover(self):
+        self.assertEqual(goon.continue_by_hand(SESSION, '')['sessionId'], self.OTHER)
+
+    def test_no_match_says_so_and_writes_nothing(self):
+        self.assertEqual(
+            goon.continue_by_hand('this-session', 'ffff'), {'said': 'No Last call of a session starting with ffff.'}
+        )
+        self.assertFalse((self.dir / 'handoff').exists())
 
 
 class LaunchFreshTest(WithLastCall):
@@ -297,9 +355,11 @@ class PromptTextTest(WithDirs):
             user_row('Last call, a note from the user sent by Timelord: usage limit almost reached.\nStop.'),
             {**user_row('meta'), 'isMeta': True},
             chat_row('assistant'),
+            user_row('<task-notification>\n<task-id>b0m7</task-id>\n</task-notification>'),
         ]
         self.assertEqual(
-            [handoff.prompt_text(row) for row in rows], ['fix the importer', 'and test it', None, None, None, None]
+            [handoff.prompt_text(row) for row in rows],
+            ['fix the importer', 'and test it', None, None, None, None, None],
         )
 
     def test_many_requests_keep_the_first_and_the_last_eight(self):
