@@ -157,7 +157,8 @@ typed into the session after answering:
   --help`, which sends no request, and a Claude Code without `--name` starts the session unnamed.
 - *Leave it*, or no answer: nothing.
 
-Both count toward the five resumes per session and day.
+Both count toward the five resumes per session and day. The email for the reset says how many sessions Last call
+stopped before it (see Claude Portavoce).
 
 Goon reads the answer again where it acts, so Timelord's bell can change it. Cancelling the continuation writes *Leave
 it*: the timer of an open session is disarmed, the watcher resumes or starts nothing, and `/goon list` says `Last call
@@ -266,7 +267,8 @@ All ten values are optional. Their keys, for `--values-stdin` as in [Set up ntfy
 **A permission prompt.** A closed session that reaches one is paused, not refused: Goon keeps the prompt open and pushes
 `A resumed session is waiting on a permission prompt for <tool>.` (with *Name sessions in notifications* on, `"<title>"`
 replaces `A resumed session`). The run is ended after 24 hours, as is any resumed run that lasts that long without a
-prompt.
+prompt. A plugin's own question (Timelord's Last call questions) is declined at once and not reported, as it is in a
+`claude -p` run: Last call goes ahead, and the question after it means *Leave it*.
 
 **Email.** With an email and an ntfy access token set, Goon sends one email per limit reset, titled `🐕‍🦺▶️ Interrupted
 Claude sessions resumed`, and one more for each resumed session that reaches a prompt or is refused because Claude Code

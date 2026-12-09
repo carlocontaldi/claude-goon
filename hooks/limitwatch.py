@@ -1,5 +1,5 @@
 # Vendored from claude-meridiana: edit it there and run sync.py.
-# body sha256: 32ac551f11ae547e42af302849f9a7569a9d0973a2fc7c19d5802add76bdd5c7
+# body sha256: 0367564bb05332288dba1d3eedef348a23c76299f67b8c13d633239530aae21a
 """Reading a Claude Code usage-limit error, waiting for its reset and pushing to ntfy; shared by Portavoce and Goon."""
 
 from __future__ import annotations
@@ -75,6 +75,7 @@ DAY, WEEK = timedelta(days=1), timedelta(days=7)
 CREDIT_WAIT = timedelta(days=35)  # a spend cap may reset weekly or monthly
 PUSH_ATTEMPTS = 3
 PUSH_RETRY_WAIT = 30  # seconds between attempts
+LAST_CALL_MATCH = timedelta(seconds=60)  # a Last call's reset time and the limit's, read from different places
 MERGE_WINDOW = timedelta(seconds=5)  # emails planned this close together are sent as one
 HANDOVER_WAIT = 600  # seconds Portavoce waits for Goon to claim or send the merged email
 NOTE_WAIT = 120  # seconds Goon waits for a Portavoce that is known to be coming
@@ -173,8 +174,8 @@ def format_reset(reset: datetime) -> str:
     return f'{utc:%b} {utc.day}, {utc:%H:%M} UTC'
 
 
-def announcement(restored: list[Cap], pending: list[Cap]) -> str:
-    """Which caps have reset and which still hold; a spend cap only blocks the credit fallback, not the plan."""
+def announcement(restored: list[Cap], pending: list[Cap], last_calls: int = 0) -> str:
+    """Which caps have reset and which still hold, and how many sessions Timelord's Last call stopped before them."""
     names = describe_caps(restored)
     if len(restored) == 1:
         text = f'Your {names} has reset.'
@@ -190,7 +191,46 @@ def announcement(restored: list[Cap], pending: list[Cap]) -> str:
         text += ' You can continue.'
     if capped:
         text += f' Usage credits stay capped by your {capped[0].label} until {format_reset(capped[0].reset)}.'
+    if last_calls:
+        text += f" Timelord's Last call ran in {last_calls} session{'s' if last_calls > 1 else ''} before this reset."
     return text
+
+
+def last_call_dir() -> Path:
+    """Where Timelord leaves one marker per session it gave a Last call."""
+    override = os.environ.get('MERIDIANA_LAST_CALL_DIR')
+    return (
+        Path(override)
+        if override
+        else Path(os.environ.get('CLAUDE_CONFIG_DIR') or Path.home() / '.claude') / 'last-call'
+    )
+
+
+def last_call_cap(marker: dict) -> Cap | None:
+    """The limit an automatic Last call was for; None for a Ring (rung by hand), a marker from a Timelord that did not
+    say which it was, or one that names no limit."""
+    if marker.get('isRing') is not False:
+        return None
+    kind = KINDS.get(str(marker.get('kind')))
+    try:
+        reset = datetime.fromisoformat(str(marker.get('resetsAt')).replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    return Cap(kind, reset) if kind and reset.tzinfo else None
+
+
+def count_last_calls(caps: list[Cap], folder: Path | None = None) -> int:
+    """Sessions whose automatic Last call was for one of `caps`."""
+    count = 0
+    for path in (folder or last_call_dir()).glob('*.json'):
+        try:
+            marker = json.loads(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        cap = last_call_cap(marker) if isinstance(marker, dict) else None
+        if cap and any(cap.kind == c.kind and abs(cap.reset - c.reset) <= LAST_CALL_MATCH for c in caps):
+            count += 1
+    return count
 
 
 def zone_named(name: str) -> tzinfo | None:

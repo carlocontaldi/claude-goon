@@ -183,12 +183,13 @@ def handoff_prompt(record: dict, last_call: dict, digest_path: Path) -> str:
     first = (
         f"1. Read {progress}: that session's own handoff (done, next, decisions, what did not work, open questions)."
         if progress
-        else '1. That session named no progress file: look for a PROGRESS.md among the files the digest lists.'
+        else '1. That session named no progress file: its last message, in the digest, may hold the progress; '
+        'otherwise look for a PROGRESS.md among the files the digest lists.'
     )
     return '\n'.join(
         [
             f'You are continuing the work of an earlier Claude Code session ({record["session_id"]}), which stopped '
-            "near a usage limit at Timelord's Last call and saved its progress.",
+            "at Timelord's Last call and saved its progress.",
             first,
             f'2. Read {digest_path}: facts a script took from its transcript (the requests, files changed, its last '
             'message, git state).',

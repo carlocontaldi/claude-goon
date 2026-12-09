@@ -44,6 +44,7 @@ from limitwatch import (
     Offer,
     announcement,
     claim,
+    count_last_calls,
     effective_topic,
     format_reset,
     is_first_delivery,
@@ -273,6 +274,19 @@ def user_message(text: str) -> str:
     return json.dumps({'type': 'user', 'message': {'role': 'user', 'content': text}}) + '\n'
 
 
+def declined(request_id: str | None) -> str:
+    response = {'behavior': 'deny', 'message': 'No one is here to answer.'}
+    return (
+        json.dumps(
+            {
+                'type': 'control_response',
+                'response': {'subtype': 'success', 'request_id': request_id, 'response': response},
+            }
+        )
+        + '\n'
+    )
+
+
 def end_run(process: subprocess.Popen) -> None:
     """Kill a resumed run, on Windows with the processes it started (`claude.cmd` is a shim around claude)."""
     if ON_WINDOWS:
@@ -313,7 +327,15 @@ def supervise(job: dict, settings: dict[str, str]) -> int:
         except ValueError:
             continue
         request = event.get('request') or {}
-        if event.get('type') == 'control_request' and request.get('subtype') == 'can_use_tool':
+        if (
+            event.get('type') == 'control_request'
+            and request.get('subtype') == 'can_use_tool'
+            and request.get('plugin')
+        ):
+            # A plugin's own question (Timelord's Last call) is not the session's work; no one is here to answer it.
+            process.stdin.write(declined(event.get('request_id')))
+            process.stdin.flush()
+        elif event.get('type') == 'control_request' and request.get('subtype') == 'can_use_tool':
             if timer is None:
                 tool = str(request.get('tool_name', 'a tool'))
                 logger.info('%s: waiting on a permission prompt for %s', name, tool)
@@ -504,7 +526,8 @@ def summary(outcomes: Counter, label: str) -> str | None:
 
 def merged_text(restored: list, pending: list, outcomes: Counter) -> str:
     """Portavoce's announcement, then what Goon did: the limit that reset is named once."""
-    return f'{announcement(restored, pending)} Goon: {", ".join(summary_parts(outcomes))}.'
+    announced = announcement(restored, pending, count_last_calls(restored, LAST_CALL_DIR))
+    return f'{announced} Goon: {", ".join(summary_parts(outcomes))}.'
 
 
 OUTCOME_PHRASES = {
