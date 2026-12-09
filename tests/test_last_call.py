@@ -208,6 +208,14 @@ class LaunchFreshTest(WithLastCall):
         self.assertIn('- /w/PROGRESS.md (1 edit)\n- /w/importer.py (2 edits)', digest)
         self.assertIn("## Claude's last message\nSaved.\n/w/PROGRESS.md", digest)
 
+    def test_with_no_progress_file_named_the_fresh_session_is_pointed_at_the_last_message_first(self):
+        record = self.last_call_record(self.transcript(reply_row('Done: A. Next: B.')), 'fresh')
+        with mock.patch.object(goon, 'claude_binary', return_value='/bin/claude'):
+            with mock.patch.object(goon, 'start_supervisor') as start:
+                goon.launch_fresh(record, EPOCH)
+        [[job]] = [call.args for call in start.call_args_list]
+        self.assertIn('its last message, in the digest, may hold the progress', job['message'])
+
     def test_a_fresh_session_is_named_after_the_old_one_and_given_its_id_up_front(self):
         record = self.last_call_record(self.transcript(reply_row('Saved.')), 'fresh')
         record['title'] = 'Fix the importer'

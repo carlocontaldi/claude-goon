@@ -99,7 +99,11 @@ class WithDirs(unittest.TestCase):
         self.cwd.mkdir()
         self.dir = self.root / 'goon'
         self.dir.mkdir()
-        for name, value in (('DIR', self.dir), ('CLAUDE_DIR', self.claude)):
+        for name, value in (
+            ('DIR', self.dir),
+            ('CLAUDE_DIR', self.claude),
+            ('LAST_CALL_DIR', self.claude / 'last-call'),
+        ):
             patcher = mock.patch.object(goon, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -342,6 +346,23 @@ def utc(*args):
 class MergedTextTest(unittest.TestCase):
     five, weekly = lw.Cap('five_hour', utc(2026, 11, 17, 10)), lw.Cap('weekly', utc(2026, 11, 20, 3))
 
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.markers = Path(tmp.name)
+        patcher = mock.patch.object(goon, 'LAST_CALL_DIR', self.markers)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_sessions_timelords_last_call_stopped_before_the_reset_are_counted(self):
+        marker = {'kind': 'five_hour', 'resetsAt': '2026-11-17T10:00:00.000Z', 'isRing': False}
+        (self.markers / 's1.json').write_text(json.dumps(marker), encoding='utf-8')
+        self.assertEqual(
+            goon.merged_text([self.five], [], Counter(open=1)),
+            "Your 5-hour limit has reset. You can continue. Timelord's Last call ran in 1 session before this reset."
+            ' Goon: 1 open session left to the Goon mod inside.',
+        )
+
     def test_portavoces_announcement_comes_first_and_the_limit_is_named_once(self):
         self.assertEqual(
             goon.merged_text([self.five], [], Counter(resumed=2, open=1)),
@@ -563,6 +584,15 @@ if os.environ.get('FAKE_MODE') == 'prompt':
     reader.start()
     reader.join(0.5)
     record['after'] = line[0] if line else ''
+elif os.environ.get('FAKE_MODE') == 'plugin_question':
+    # As Claude Code 2.1.340 sent Timelord's question to a supervisor (captured 2026-12-09), questions shortened.
+    request = {'subtype': 'can_use_tool', 'tool_name': 'AskUserQuestion', 'display_name': 'AskUserQuestion',
+               'input': {'questions': [{'question': 'Save its work and stop now?', 'header': 'Last call'}]},
+               'tool_use_id': 'toolu_plugin_d1127e93', 'plugin': 'timelord', 'suppress_always_allow_rule': True,
+               'requires_user_interaction': True}
+    print(json.dumps({'type': 'control_request', 'request_id': 'r2', 'request': request}), flush=True)
+    record['after'] = json.loads(sys.stdin.readline())
+    print(json.dumps({'type': 'result', 'subtype': 'success', 'result': 'saved'}), flush=True)
 elif os.environ.get('FAKE_MODE') == 'hang':
     time.sleep(10)
 elif os.environ.get('FAKE_MODE') == 'signedout':
@@ -667,6 +697,14 @@ class SuperviseTest(WithFakeClaude):
         [(_, headers, body)] = self.server.requests
         self.assertEqual(title_of(headers), '🐕‍🦺 Claude Goon')
         self.assertEqual(body, b'A resumed session is waiting on a permission prompt for Write.')
+
+    @mock.patch.dict(os.environ, {'FAKE_MODE': 'plugin_question'})
+    def test_a_plugins_own_question_is_declined_at_once_and_not_reported(self):
+        self.assertEqual(goon.supervise(self.job(), goon.read_settings()), 0)
+        reply = json.loads(self.calls.read_text())['after']
+        self.assertEqual(reply['response']['request_id'], 'r2')
+        self.assertEqual(reply['response']['response']['behavior'], 'deny')
+        self.assertEqual(self.server.requests, [])
 
     @unittest.skipIf(UNDER_WINE, KILL_REASON)
     @mock.patch.dict(os.environ, {'FAKE_MODE': 'hang'})
