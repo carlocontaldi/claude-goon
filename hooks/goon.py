@@ -347,7 +347,7 @@ def supervise(job: dict, settings: dict[str, str]) -> int:
             logger.info('%s: finished: %s', name, str(event.get('result'))[:120])
             if event.get('is_error') and SIGNED_OUT.search(str(event.get('result'))):
                 who = f'"{job["label"]}"' if job.get('label') and wants_details(settings) else 'a session'
-                push(f'Goon could not continue {who}: {SIGNED_OUT_FIX}', settings, PROMPT_TITLE)
+                push(f'Goon could not continue {who}: {sign_in_fix(settings)}', settings, PROMPT_TITLE)
             break
     process.stdin.close()  # the engine waits for more input after a result, and exits on its end
     code = process.wait()
@@ -552,6 +552,26 @@ SIGNED_OUT_FIX = (
     'Claude Code is signed out. Run `claude auth login`, '
     "or set a token from `claude setup-token` as Goon's Claude token."
 )
+TOKEN_REJECTED_FIX = (
+    "Claude refused Goon's Claude token. Set a new one from `claude setup-token`, "
+    'or clear it so Goon uses your sign-in.'
+)
+SETUP_TOKEN_PREFIX = 'sk-ant-oat'
+
+
+def sign_in_fix(settings: dict[str, str]) -> str:
+    """What to do about a refused sign-in: with a Claude token set, the token was what Claude refused."""
+    return TOKEN_REJECTED_FIX if settings['claude_token'] else SIGNED_OUT_FIX
+
+
+def token_warning(token: str) -> str:
+    """A note for /goon status when the Claude token cannot be one `claude setup-token` printed; empty otherwise."""
+    if not token or token.startswith(SETUP_TOKEN_PREFIX):
+        return ''
+    return (
+        f"Goon's Claude token does not start with {SETUP_TOKEN_PREFIX}, as a token from `claude setup-token` does: "
+        'Claude will refuse it. Set it again, pasting the whole token.'
+    )
 
 
 def session_lines(results: list[tuple[dict, str]]) -> str:
@@ -696,7 +716,7 @@ def list_text() -> str:
 USAGE = (
     'Use /goon on, off, status, list, presets, preset add <text>, preset remove <number or text>, '
     'message [<number or text>|default], session <id> on|off|reset|message <number or text>|message default, '
-    'topic, topic new or test.'
+    'topic, topic new, test or continue [<id>].'
 )
 SESSION_USAGE = 'Use /goon session <id> on, off, reset, message <number or text> or message default.'
 
@@ -804,6 +824,61 @@ def last_call(session_id: str, quiet_hours: str) -> dict | None:
     register(epoch, payload, {**session_info(Path(payload['transcript_path'])), 'limit': label, 'last_call': chosen})
     spawn_detached('wait', json.dumps({'epoch': epoch, 'label': label}).encode())
     return {'resetAt': epoch, 'resumeAt': int(after_quiet(reset + MARGIN, quiet_hours).timestamp())}
+
+
+def last_call_markers(skip: str) -> list[dict]:
+    """Timelord's Last call markers of other sessions that name their transcript, the latest answer first."""
+    markers = [read_json(path) for path in LAST_CALL_DIR.glob('*.json')]
+    found = [
+        marker
+        for marker in markers
+        if isinstance(marker, dict)
+        and isinstance(marker.get('sessionId'), str)
+        and marker['sessionId'] != skip
+        and marker.get('transcriptPath')
+        and marker.get('cwd')
+    ]
+    return sorted(
+        found, key=lambda marker: max(marker.get('answeredAt') or 0, marker.get('notedAt') or 0), reverse=True
+    )
+
+
+def was_continued(marker: dict) -> bool:
+    """Whether the work a Last call saved went on: resumed, handed over (fresh or by hand), or typed into since."""
+    session_id = marker['sessionId']
+    noted_ms = marker.get('notedAt') or 0
+    stamps = read_json(DIR / 'resumes' / f'{session_id}.json')
+    with contextlib.suppress(ValueError, TypeError):
+        if any(datetime.fromisoformat(stamp).timestamp() * 1000 > noted_ms for stamp in stamps or []):
+            return True
+    if any(path.stat().st_mtime * 1000 > noted_ms for path in (DIR / 'handoff').glob(f'{session_id}-*.md')):
+        return True
+    return prompted_after(Path(marker['transcriptPath']), max(marker.get('answeredAt') or 0, noted_ms))
+
+
+def continue_by_hand(current: str, target: str) -> dict:
+    """The handover of a Last call to carry on here: the latest left waiting, or the one `target` names."""
+    markers = last_call_markers(current)
+    word = target.strip().lower()
+    if word:
+        markers = [marker for marker in markers if marker['sessionId'].startswith(word)]
+    else:
+        markers = [marker for marker in markers if not was_continued(marker)]
+    if not markers:
+        said = f'No Last call of a session starting with {word}.' if word else 'No Last call left to continue.'
+        return {'said': said}
+    marker = markers[0]
+    session_id = marker['sessionId']
+    record = {'session_id': session_id, 'cwd': marker['cwd'], 'transcript_path': marker['transcriptPath']}
+    record.update(session_info(Path(record['transcript_path'])))
+    record['limit'] = LAST_CALL_LABELS.get(str(marker.get('kind')), 'usage limit')
+    chosen = {'noted_at': marker.get('notedAt', 0)}
+    if marker.get('progressPath'):
+        chosen['progress_path'] = marker['progressPath']
+    handoff = DIR / 'handoff' / f'{session_id}-{int(time.time())}.md'
+    handoff.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    handoff.write_text(digest(record, chosen), encoding='utf-8')
+    return {'prompt': handoff_prompt(record, chosen, handoff), 'title': session_label(record), 'sessionId': session_id}
 
 
 def watch_reset(epoch: int, reset: datetime, label: str) -> None:
@@ -951,22 +1026,36 @@ def main(argv: list[str]) -> None:
     parser.add_argument(
         'mode',
         nargs='?',
-        choices=['watch', 'wait', 'reset', 'lastcall', 'plan', 'track', 'run', 'power', 'topic', 'test', 'command'],
+        choices=[
+            'watch',
+            'wait',
+            'reset',
+            'lastcall',
+            'plan',
+            'track',
+            'run',
+            'power',
+            'topic',
+            'test',
+            'command',
+            'continue',
+        ],
     )
     parser.add_argument('word', nargs='?', choices=['on', 'off', 'status', 'new'], default='status')
     parser.add_argument('--session')
     parser.add_argument('--quiet', default='')
     parser.add_argument('--resume-at', type=int)
+    parser.add_argument('--target', default='')
     free_text = argv[:1] == ['command']  # what follows is a message or an id, not options
     args = parser.parse_args(argv[:1] if free_text else argv)
-    if args.mode in ('reset', 'lastcall', 'plan', 'track') and not args.session:
+    if args.mode in ('reset', 'lastcall', 'plan', 'track', 'continue') and not args.session:
         parser.error(f'{args.mode} needs --session')
     if args.mode == 'track' and args.resume_at is None:
         parser.error('track needs --resume-at')
     DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
     configure_logging()
     if args.mode == 'power':
-        print(power(args.word))
+        print(' '.join(filter(None, [power(args.word), token_warning(read_settings()['claude_token'])])))
         sys.exit(0 if is_enabled() else OFF_EXIT)  # the in-session mod reads the switch from this
     if args.mode == 'topic':
         print(topic_text(rotate=args.word == 'new'))
@@ -983,6 +1072,8 @@ def main(argv: list[str]) -> None:
         print(json.dumps(reply))
     elif args.mode == 'reset':
         print_reset(args.session, args.quiet)
+    elif args.mode == 'continue':
+        print(json.dumps(continue_by_hand(args.session, args.target)))
     elif args.mode == 'lastcall':
         reply = last_call(args.session, args.quiet)
         if reply:

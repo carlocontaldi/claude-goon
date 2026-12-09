@@ -141,7 +141,8 @@ continued the session, and at the session's next limit stop.
 stop when a usage limit nears its end (its Last call, at 99% or earlier for a big session, which `/timelord ring` also
 starts on demand), then asks what to do at the reset and writes the answer to `~/.claude/last-call/<session id>.json`.
 Goon reads it when that session's turn ends and acts at the reset plus a minute, after quiet hours, and only if nobody
-typed into the session after answering:
+typed into the session after answering. A background task or subagent that reports back after the save starts a turn
+too; it is not you going on, so it cancels nothing:
 
 - *Resume here*: as after a limit stop. An open session gets your Goon message from the mod inside it; a closed one
   is resumed headless.
@@ -155,7 +156,11 @@ typed into the session after answering:
   notifications* on, the push names it too. With no title, the old session's folder name or id prefix stands in. A name
   you gave the old session with `/rename` wins over its generated title. The name costs nothing: Goon checks `claude
   --help`, which sends no request, and a Claude Code without `--name` starts the session unnamed.
-- *Leave it*, or no answer: nothing.
+- *Leave it*, or no answer: nothing. To go on by hand later, open a new session in that folder and run `/goon continue`:
+  Goon writes the same digest and puts the prompt a fresh session would get in the prompt box, for you to read over and
+  send. It takes the latest Last call of another session that nothing continued yet (no resume, no handover, nothing
+  typed into it since); `/goon continue <id>` takes an older one, by the first characters of its session id. A Claude
+  Code that cannot fill the prompt box shows the prompt instead.
 
 Both count toward the five resumes per session and day. The email for the reset says how many sessions Last call
 stopped before it (see Claude Portavoce).
@@ -226,6 +231,9 @@ In any session:
 
 /goon preset add Go on and run the tests       # becomes preset 7
 /goon preset remove 7
+
+/goon continue                                 # in a new session: the latest Last call's handover in the prompt box
+/goon continue 3f2a                            # ...or that session's
 ```
 
 From a shell, for when every session is stopped, in the plugin folder
@@ -307,7 +315,7 @@ Every session Goon runs headless (a closed one resumed, or a fresh session after
 does. Some plans end a sign-in on a fixed date that renewing does not move; Claude Code warns days ahead ("this sign-in
 ends between ..."). After that date a headless run is refused, and an open session needs you to sign in again too.
 
-Give Goon a token that should outlive the sign-in (not yet tried with a real token):
+Give Goon a token that should outlive the sign-in:
 
 1. In a terminal, run `claude setup-token` (it needs a Claude subscription) and copy the token it prints.
 2. Store it as Goon's *Claude token for headless runs*, without leaving it in your shell history (bash or zsh):
@@ -317,16 +325,19 @@ Give Goon a token that should outlive the sign-in (not yet tried with a real tok
    ```
 
 `claude plugin configure goon@claude-goon --json` then lists `claude_token` under `configured`; "No configuration
-changes" means nothing was pasted. Claude Code keeps it in its secure storage like the ntfy token. Goon passes it to
-each headless `claude` as `CLAUDE_CODE_OAUTH_TOKEN` and strips its own plugin options from that run's environment. The
-token itself stays in the run's environment: unless Claude Code hides it from tools, a resume under `auto` or
-`acceptEdits` that a prompt injection steers could read it. Open sessions keep their own sign-in: after the date, sign
-in again there (`claude auth login`, or `/login` in a session).
+changes" means nothing was pasted. A token from `claude setup-token` starts with `sk-ant-oat`: `/goon status` warns when
+the stored one does not, as when the paste lost its first letter, without showing it. Claude Code applies a changed
+option after a restart, so restart open sessions after changing the token. Claude Code keeps the token in its secure
+storage like the ntfy token. Goon passes it to each headless `claude` as `CLAUDE_CODE_OAUTH_TOKEN` and strips its own
+plugin options from that run's environment. The token itself stays in the run's environment: unless Claude Code hides it
+from tools, a resume under `auto` or `acceptEdits` that a prompt injection steers could read it. Open sessions keep
+their own sign-in: after the date, sign in again there (`claude auth login`, or `/login` in a session).
 
 If a headless run is refused because Claude Code is signed out, Goon pushes "Goon could not continue a session: Claude
 Code is signed out" with the two fixes (`claude auth login`, or a token from `claude setup-token` as Goon's Claude
-token), instead of saying nothing. None of this uses model tokens: the token is read from the settings and the push goes
-to ntfy.
+token), instead of saying nothing. With a Claude token set, the token is what was refused, so the push says "Claude
+refused Goon's Claude token" and asks for a new one, or for clearing it to use your sign-in. None of this uses model
+tokens: the token is read from the settings and the push goes to ntfy.
 
 ## Set up ntfy
 

@@ -12,6 +12,8 @@ const HOOK_TIMEOUT_MS = 20_000
 const DOG = '🐕‍🦺' // Goon's mark, in front of what it shows the person
 const LAST_CALL_POLL_MS = 5_000
 const LAST_CALL_SLOW_POLL_MS = 30_000 // once an answer is in, only a cancel or a new answer is waited for, possibly for hours
+// Prompts no one typed: a finished background task or subagent reporting back is not the person going on.
+const AUTOMATED_ORIGINS = ['task-notification', 'scheduled-trigger', 'peer']
 
 let quietHours = ''
 let optionEnv: Record<string, string> = {}
@@ -23,6 +25,8 @@ let seenDraft = ''
 let draftChangedAtMs = 0
 let turns = 0
 let turnStartedAt = 0
+let isNextTurnAutomated = false
+let watchedTurn = -1 // the turn whose end started the Last call watch still running
 
 const toast = ($: EngineInterface, text: string) => $.ui.toast(`${DOG} ${text}`)
 
@@ -235,6 +239,20 @@ const onLastCall = async ($: EngineInterface, sessionId: string, choice: string,
   toast($, `Goon will go on with this work in a fresh session at ${new Date(at).toISOString().slice(11, 16)} UTC`)
 }
 
+// A Last call's handover, put in this session's prompt box to read over before sending; shown in full when it cannot be.
+const continueByHand = async ($: EngineInterface, target: string) => {
+  const { exitCode, stdout } = await goon($, 'continue', '--session', await $.session.id(), '--target', target)
+  if (exitCode !== 0) return 'Goon could not read the Last calls.'
+  const { prompt, title, said } = JSON.parse(stdout) as { prompt?: string; title?: string; said?: string }
+  if (!prompt) return said ?? 'No Last call to continue.'
+  // An older Claude Code has no prompt.fill: the call throws before it returns a promise.
+  const filled = await Promise.resolve()
+    .then(() => $.prompt.fill({ text: prompt }))
+    .catch(() => ({ isFilled: false }))
+  if (filled.isFilled) return `The handover of "${title}" is in the prompt box: read it over, then send it.`
+  return `Send this to go on with "${title}":\n\n${prompt}`
+}
+
 // A reopened session has no timer: the stored resume time re-arms it, and stale ones are dropped.
 const restore = async ($: EngineInterface) => {
   const sessionId = await $.session.id()
@@ -269,7 +287,7 @@ export const register: Register = (on, options) => {
     await $.command.register({
       name: 'goon',
       description: 'Turn Goon on or off, choose what it sends each session, or set up its ntfy topic',
-      argumentHint: 'on|off|status|list|presets|preset|message|session|topic|test',
+      argumentHint: 'on|off|status|list|presets|preset|message|session|topic|test|continue',
     })
     const started = await next(e)
     void restore($).catch(error => $.ui.log(`goon: restore failed: ${error}`, { to: 'debug' }))
@@ -281,6 +299,7 @@ export const register: Register = (on, options) => {
     const words = args.split(/\s+/).filter(Boolean)
     const word = words.join(' ')
     if (['topic', 'topic new', 'test'].includes(word)) return { text: (await goonWith($, words)).stdout.trim() }
+    if (words[0] === 'continue') return { text: await continueByHand($, words.slice(1).join(' ')) }
     if (['on', 'off', 'status', ''].includes(word)) return { text: (await goon($, 'power', word || 'status')).stdout.trim() }
     const forwarded = /^session\s+this\b/i.test(args) ? args.replace(/^session\s+this\b/i, `session ${await $.session.id()}`) : args
     return { text: (await goon($, 'command', forwarded)).stdout.trim() }
@@ -289,14 +308,26 @@ export const register: Register = (on, options) => {
   on('turn.complete', async ($, e, next) => {
     if (e.agentId === undefined && e.reason === 'error') {
       void onLimit($).catch(error => $.ui.log(`goon: could not arm: ${error}`, { to: 'debug' }))
-    } else if (e.agentId === undefined) {
-      void watchLastCall($, turns).catch(error => $.ui.log(`goon: Last call: ${error}`, { to: 'debug' }))
+    } else if (e.agentId === undefined && watchedTurn !== turns) {
+      const seen = (watchedTurn = turns)
+      void watchLastCall($, seen)
+        .catch(error => $.ui.log(`goon: Last call: ${error}`, { to: 'debug' }))
+        .finally(() => {
+          if (watchedTurn === seen) watchedTurn = -1
+        })
     }
     return next(e)
   }).catch(($, e, next) => next(e))
 
+  on('prompt.submit', async ($, e, next) => {
+    isNextTurnAutomated = AUTOMATED_ORIGINS.includes(e.origin?.kind ?? '')
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
   on('turn.start', async ($, e, next) => {
-    if (e.agentId === undefined) {
+    const isAutomated = isNextTurnAutomated
+    if (e.agentId === undefined) isNextTurnAutomated = false // a subagent's turn in between leaves it to the main one
+    if (e.agentId === undefined && !isAutomated) {
       turns += 1
       turnStartedAt = await $.clock.now()
       await disarm($, await $.session.id())
