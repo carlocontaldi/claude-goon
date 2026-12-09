@@ -1055,7 +1055,8 @@ def main(argv: list[str]) -> None:
     DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
     configure_logging()
     if args.mode == 'power':
-        print(' '.join(filter(None, [power(args.word), token_warning(read_settings()['claude_token'])])))
+        warning = token_warning(read_settings()['claude_token']) if args.word == 'status' else ''
+        print(' '.join(filter(None, [power(args.word), warning])))
         sys.exit(0 if is_enabled() else OFF_EXIT)  # the in-session mod reads the switch from this
     if args.mode == 'topic':
         print(topic_text(rotate=args.word == 'new'))

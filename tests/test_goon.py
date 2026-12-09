@@ -552,6 +552,12 @@ class PowerTest(WithDirs):
         self.assertIn("Goon is on. Goon's Claude token does not start with sk-ant-oat", out.getvalue())
         self.assertNotIn('first-letter-lost', out.getvalue())
 
+    @mock.patch.dict(os.environ, {'CLAUDE_PLUGIN_OPTION_CLAUDE_TOKEN': 'k-ant-oat01-first-letter-lost'})
+    def test_switching_on_or_off_says_nothing_of_the_token(self):
+        with mock.patch.object(sys, 'stdout', io.StringIO()) as out, self.assertRaises(SystemExit):
+            goon.main(['power', 'on'])
+        self.assertEqual(out.getvalue(), 'Goon is on.\n')
+
     @mock.patch.dict(os.environ, {'CLAUDE_PLUGIN_OPTION_CLAUDE_TOKEN': 'sk-ant-oat01-whole'})
     def test_status_says_nothing_of_a_token_shaped_like_a_setup_token(self):
         with mock.patch.object(sys, 'stdout', io.StringIO()) as out, self.assertRaises(SystemExit):

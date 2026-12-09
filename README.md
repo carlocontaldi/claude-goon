@@ -315,7 +315,8 @@ Every session Goon runs headless (a closed one resumed, or a fresh session after
 does. Some plans end a sign-in on a fixed date that renewing does not move; Claude Code warns days ahead ("this sign-in
 ends between ..."). After that date a headless run is refused, and an open session needs you to sign in again too.
 
-Give Goon a token that should outlive the sign-in:
+Give Goon a token that should outlive the sign-in (on 2026-12-09 a real one worked with `claude -p`; a whole headless
+run of Goon's on one is not tried yet):
 
 1. In a terminal, run `claude setup-token` (it needs a Claude subscription) and copy the token it prints.
 2. Store it as Goon's *Claude token for headless runs*, without leaving it in your shell history (bash or zsh):

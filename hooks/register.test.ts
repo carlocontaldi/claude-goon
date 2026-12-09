@@ -44,7 +44,7 @@ const world = (on: Parameters<typeof mock.clock>[0], stdout: string, entries: Re
   const ran: { command: string | undefined; args: string[]; env?: Record<string, string> }[] = []
   const python = { hasPython3: true, hasPython: true }
   const hooked: string[] = []
-  const handover = { stdout: '{}', args: [] as string[], canFill: true, filled: [] as string[] }
+  const handover = { stdout: '{}', exitCode: 0, args: [] as string[], canFill: true, isMissing: false, filled: [] as string[] }
   on('session.id', () => ({ value: 'sess-1' }))
   on('classic.StopFailure', () => ({}))
   on('process.run', async (_, e) => {
@@ -70,7 +70,7 @@ const world = (on: Parameters<typeof mock.clock>[0], stdout: string, entries: Re
     }
     if (rest[0] === 'continue') {
       handover.args = rest.slice(1)
-      return { value: { ...result, exitCode: 0, stdout: handover.stdout } }
+      return { value: { ...result, exitCode: handover.exitCode, stdout: handover.stdout } }
     }
     if (rest[0] === 'track') {
       tracked.push(rest.slice(1))
@@ -104,6 +104,7 @@ const world = (on: Parameters<typeof mock.clock>[0], stdout: string, entries: Re
   })
   on('prompt.read', () => ({ value: { text: draft.text, cursor: draft.text.length } }))
   on('prompt.fill', (_, e) => {
+    if (handover.isMissing) throw new Error('prompt.fill: no such call')
     if (handover.canFill) handover.filled.push(e.text)
     return handover.canFill ? { isFilled: true } : { isFilled: false, refusal: 'no_composer' }
   })
@@ -194,7 +195,7 @@ test('a Last call answer changed later is acted on: Leave it cancels the continu
 })
 
 test('a background task reporting back after the save does not drop "Resume in a fresh session"', async ($, on) => {
-  const { clock, lookups } = world(on, limit)
+  const { clock, lookups, toasts } = world(on, limit)
   const marker = lastCallWorld(on)
   await $.turn.start({ turnId: 't2', text: 'go' })
   await $.turn.complete(ended)
@@ -209,9 +210,10 @@ test('a background task reporting back after the save does not drop "Resume in a
   await clock.settle()
 
   expect(lookups.map(argv => argv.slice(-5))).toEqual([['lastcall', '--session', 'sess-1', '--quiet', '']])
+  expect(toasts).toContain('🐕‍🦺 Goon will go on with this work in a fresh session at 09:01 UTC')
 })
 
-test('a background task reporting back does not cancel "Resume here"', async ($, on) => {
+test('a subagent handing back (a peer message) does not cancel "Resume here"', async ($, on) => {
   const { clock, submitted } = world(on, limit)
   const marker = lastCallWorld(on)
   Object.assign(marker, { choice: 'here', answeredAt: START + 1_000 })
@@ -503,6 +505,23 @@ test('/goon continue shows the handover in full where the prompt box cannot take
   await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
 
   expect((await $.command.run(slash('continue'))).text).toBe('Send this to go on with "Open points":\n\nYou are continuing…')
+})
+
+test('/goon continue shows the handover in full on a Claude Code with no prompt.fill', async ($, on) => {
+  const { handover } = world(on, limit)
+  handover.stdout = JSON.stringify({ prompt: 'You are continuing…', title: 'Open points', sessionId: 'abcd-1' })
+  handover.isMissing = true
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  expect((await $.command.run(slash('continue'))).text).toBe('Send this to go on with "Open points":\n\nYou are continuing…')
+})
+
+test('/goon continue says so when the script fails', async ($, on) => {
+  const { handover } = world(on, limit)
+  handover.exitCode = 1
+  await $.session.start({ cwd: '/', surface: 'vscode', isInteractive: true })
+
+  expect((await $.command.run(slash('continue'))).text).toBe('Goon could not read the Last calls.')
 })
 
 test('/goon continue with no Last call to hand over says so', async ($, on) => {
